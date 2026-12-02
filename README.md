@@ -20,8 +20,9 @@ UFRN/EBSERH — publicadas para avaliação da equipe em
   a paciente e o protocolo. Para atender outra, use **"Nova paciente"** — ela
   começa do zero e pergunta antes se algo ainda não foi gravado ou exportado.
 - **"Exportar atendimento"** gera o texto do que foi preenchido para colar na
-  folha de evolução do AGHU; campo em branco não aparece no texto. Fica no popup
-  depois de finalizar e na faixa da consulta gravada.
+  folha de evolução do AGHU, um tópico por linha; campo em branco e calculadora
+  sem resultado não aparecem no texto. Fica no popup depois de finalizar e na
+  faixa da consulta gravada.
 - **Cópia neste navegador.** Cada consulta finalizada também fica guardada no
   navegador de quem preencheu. "Salvar rascunho" grava ali, mas a tela ainda não
   recupera o rascunho. Em computador compartilhado, leve isso em conta.
@@ -29,9 +30,12 @@ UFRN/EBSERH — publicadas para avaliação da equipe em
   de insumo não vira zero. O número ainda difere da calculadora oficial do
   PRE-EMPT em parte das combinações, e a correção está em decisão: trate-o como
   demonstração.
-- Em **Gestação atual**, a DPP e a idade gestacional são calculadas a partir da
-  DUM. A IG é editável: corrigida por ultrassonografia, ela é gravada como
-  *informada*, e a tela avisa quando difere do cálculo pela DUM.
+- Em **Gestação atual**, a DPP e a idade gestacional saem da DUM ou do
+  ultrassom de datação, contadas até a data da consulta. Com as duas, quem
+  atende escolhe qual vale — a tela não redata sozinha, e sem a escolha nenhuma
+  IG é usada. **"DUM incerta"** tira a DUM do cálculo: a DPP e a IG pela DUM
+  ficam em branco, a data continua visível e gravada, e um novo clique a
+  devolve ao cálculo.
 
 ## Estes arquivos não se editam aqui
 

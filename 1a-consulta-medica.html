@@ -157,6 +157,13 @@ button { font: inherit; color: inherit; }
   display: flex; align-items: center; gap: 8px;
 }
 
+/* Datacao em dois quadros lado a lado (D-46): pela DUM e pelo ultrassom.
+   Quadros e nao abas: aba esconde o que falta (D-01). */
+.datacao { display: grid; grid-template-columns: 1fr 1fr; gap: 0 28px; }
+@media (max-width: 1100px) { .datacao { grid-template-columns: 1fr; } }
+.datacao .campos { grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); }
+input.dum-incerta { text-decoration: line-through; color: var(--texto-fraco); }
+
 /* --- campos --------------------------------------------------------------- */
 /* Grade, nao flex-wrap. Com flex-wrap as larguras eram fixas (110/190/300px):
    os campos se amontoavam a esquerda e o resto da linha ficava vazio, e a
@@ -587,7 +594,7 @@ input.data-exame.herdada { color: var(--texto-fraco); border-style: dashed; }
   /* ---- modelo ----------------------------------------------------------- */
   var CONDICOES = [
     /* Hipertensao se divide em QUATRO diagnosticos distintos (decisao da
-       medica, 2026-09-03): cronica (208, em Antecedentes > Dela, porque e
+       medica, 2026-09-03): cronica (208, em Antecedentes > Pessoais, porque e
        anterior a gestacao) e, aqui, as tres da gestacao. A gestacional
        faltava: sem ela, hipertensao que aparece na gestacao e nao e
        pre-eclampsia so cabia em texto livre. Variavel nova, sem codigo de
@@ -763,10 +770,11 @@ input.data-exame.herdada { color: var(--texto-fraco); border-style: dashed; }
   ];
 
   var GLICEMIA = [
-    { id: "jeju", nome: "Jejum", faixa: "80-100", tot: "450", alt: "451" },
-    { id: "pcaf", nome: "Pós café", faixa: "120-150", tot: "452", alt: "453" },
-    { id: "palm", nome: "Pós almoço", faixa: "70-300", tot: "454", alt: "455" },
-    { id: "pjan", nome: "Pós jantar", faixa: "70-300", tot: "456", alt: "457" }
+    // Sem "faixa" desde a 2a rodada (D-45): a tela nao mostra meta glicemica.
+    { id: "jeju", nome: "Jejum", tot: "450", alt: "451" },
+    { id: "pcaf", nome: "Pós café", tot: "452", alt: "453" },
+    { id: "palm", nome: "Pós almoço", tot: "454", alt: "455" },
+    { id: "pjan", nome: "Pós jantar", tot: "456", alt: "457" }
   ];
 
   // Compartilhada entre a tela de Condutas e a exportacao.
@@ -873,15 +881,31 @@ input.data-exame.herdada { color: var(--texto-fraco); border-style: dashed; }
   var NORMAL_ALT = [{ v: "normal", r: "Normal" }, { v: "alterado", r: "Alterado" }];
 
   /* ---- idade gestacional derivada da DUM -------------------------------- */
-  function calcIG() {
-    var dum = get("dum");
-    if (!dum) { return null; }
-    var d = new Date(dum + "T00:00:00");
-    if (isNaN(d)) { return null; }
-    var dias = Math.floor((Date.now() - d.getTime()) / 86400000);
-    if (dias < 0 || dias > 320) { return null; }
-    return { sem: Math.floor(dias / 7), dias: dias % 7, total: dias };
+  /* A IG e da DATA DA CONSULTA, nao do relogio (achado da 2a rodada, D-45):
+     a consulta lancada no dia seguinte gravava a IG com um dia a mais, e a
+     pendencia 16 ja dizia que IG e DPP sao congeladas contra esta data. O
+     relogio so entra se a data da consulta estiver vazia ou ilegivel. */
+  function dataReferencia() {
+    var d = new Date((get("data_consulta") || "") + "T00:00:00");
+    return isNaN(d) ? new Date(hojeLocal() + "T00:00:00") : d;
   }
+  /* A DUM com o MOTIVO quando nao entra no calculo (revisao cega de codigo):
+     antes, DUM fora da faixa saia da datacao calada, e com ultrassom a tela
+     adotava o ultrassom sem dizer nada. Teto de 45 semanas (315 dias), o
+     mesmo do fullPIERS: acima disso a IG aparecia na tela e nao ia ao banco. */
+  function lerIGDum() {
+    var dum = get("dum");
+    if (!dum) { return { vazio: true }; }
+    var d = new Date(dum + "T00:00:00");
+    if (isNaN(d)) { return { fora: "a DUM não é uma data válida" }; }
+    // round, e nao floor: as duas datas sao meia-noite local, e horario de
+    // verao faria a diferenca cair uma hora abaixo do dia inteiro.
+    var dias = Math.round((dataReferencia().getTime() - d.getTime()) / 86400000);
+    if (dias < 0) { return { fora: "a DUM é depois da data da consulta" }; }
+    if (dias > 315) { return { fora: "a DUM dá mais de 45 semanas na data da consulta" }; }
+    return { ig: { sem: Math.floor(dias / 7), dias: dias % 7, total: dias } };
+  }
+  function calcIG() { return lerIGDum().ig || null; }
   /* Idade em anos completos a partir do nascimento. Conta pelo aniversario ja
      ocorrido, nao por divisao de dias: 365,25 erra em 1 ano perto do
      aniversario, e idade errada muda faixa de risco obstetrico. Data futura ou
@@ -896,13 +920,77 @@ input.data-exame.herdada { color: var(--texto-fraco); border-style: dashed; }
     return (a < 0 || a > 120) ? null : a;
   }
 
+  // DPP pela DUM so com DUM que entra no calculo. isoLocal, e nao
+  // toISOString: em fuso a leste de Greenwich a DPP voltava um dia.
   function calcDPP() {
-    var dum = get("dum");
-    if (!dum) { return null; }
-    var d = new Date(dum + "T00:00:00");
-    if (isNaN(d)) { return null; }
+    if (!calcIG()) { return null; }
+    var d = new Date(get("dum") + "T00:00:00");
     d.setDate(d.getDate() + 280);           // regra de Naegele
-    return d.toISOString().slice(0, 10);
+    return isoLocal(d);
+  }
+
+  /* ---- datacao pelo ultrassom (2a rodada, D-46) -------------------------
+     O ultrassom de datacao entra com a DATA do exame e a IG que o laudo deu
+     naquele dia. A IG na consulta soma os dias entre o exame e a data da
+     consulta; a DPP e a data do exame mais o que faltava para 40 semanas.
+     E calculo, a classe que a D-10 libera.
+     Dias em branco NAO viram zero (D-06): "12 semanas" sem os dias pode ser
+     12s0d ou 12s6d, e uma semana de IG muda o fullPIERS. Quem atende digita 0
+     se o laudo diz so semanas. */
+  function isoLocal(d) {
+    return d.getFullYear() + "-" + ("0" + (d.getMonth() + 1)).slice(-2) + "-" + ("0" + d.getDate()).slice(-2);
+  }
+  function lerIGUsg() {
+    var dt = get("usg_data"), s = get("usg_ig_sem"), dd = get("usg_ig_dias");
+    if (!dt && !s && !dd) { return { vazio: true }; }
+    var d = new Date((dt || "") + "T00:00:00");
+    var sem = parseInt(s, 10), dias = parseInt(dd, 10);
+    if (!dt || isNaN(d)) { return { falta: "a data do ultrassom" }; }
+    if (isNaN(sem)) { return { falta: "as semanas da IG no ultrassom" }; }
+    if (isNaN(dias)) { return { falta: "os dias da IG no ultrassom (0 se o laudo diz só semanas)" }; }
+    /* Semanas e dias sao numeros INTEIROS (revisao cega de codigo): parseInt
+       fazia "12,5" virar 12 semanas em silencio -- o defeito que a leitura
+       estrita da IG ja tinha corrigido uma vez (2026-10-14). */
+    if (!/^\d+$/.test(String(s).trim()) || !/^\d+$/.test(String(dd).trim())) {
+      return { fora: "semanas e dias do ultrassom são números inteiros" };
+    }
+    if (sem > 45 || dias > 6) { return { fora: "IG no ultrassom fora da faixa (dias de 0 a 6, e até 45 semanas)" }; }
+    var depois = Math.round((dataReferencia().getTime() - d.getTime()) / 86400000);
+    if (depois < 0) { return { fora: "a data do ultrassom é depois da data da consulta" }; }
+    var total = sem * 7 + dias + depois;
+    if (total > 315) { return { fora: "IG na consulta passa de 45 semanas" }; }
+    var dpp = new Date(d.getTime()); dpp.setDate(dpp.getDate() + 280 - (sem * 7 + dias));
+    return { ig: { sem: Math.floor(total / 7), dias: total % 7, total: total }, dpp: isoLocal(dpp) };
+  }
+  function calcIGUsg() { return lerIGUsg().ig || null; }
+
+  /* A IG QUE VALE nesta consulta. Com DUM confiavel e ultrassom, a tela NAO
+     escolhe: mostra as duas, a diferenca em dias, e pede a escolha (D-10) --
+     qualquer regra de redatacao seria criterio clinico que a D-25 proibe.
+     Sem a escolha, nenhuma IG entra no cabecalho, nas calculadoras ou no
+     banco. Com uma so das duas, e ela. A DUM incerta nao conta como datacao
+     (D-46): a data continua gravada, marcada, e sai do calculo. */
+  function igAdotada() {
+    var dum = get("dum_incerta") ? null : calcIG();
+    var usg = calcIGUsg();
+    var r = { dum: dum, usg: usg, ig: null, origem: null, pendente: false, ambas: !!(dum && usg) };
+    if (dum && usg) {
+      var esc = get("ig_adotada");
+      if (esc === "dum") { r.ig = dum; r.origem = "dum"; }
+      else if (esc === "usg") { r.ig = usg; r.origem = "usg"; }
+      else { r.pendente = true; }
+    } else if (usg) { r.ig = usg; r.origem = "usg"; }
+    else if (dum) { r.ig = dum; r.origem = "dum"; }
+    if (r.origem === "dum") { r.dpp = calcDPP(); }
+    if (r.origem === "usg") { r.dpp = lerIGUsg().dpp; }
+    return r;
+  }
+  function fmtIG(ig) { return ig ? ig.sem + "s " + ig.dias + "d" : ""; }
+  // O cabecalho fixo: a IG adotada, ou o que impede de ter uma.
+  function textoTopoIG() {
+    var a = igAdotada();
+    if (a.ig) { return fmtIG(a.ig); }
+    return a.pendente ? "escolha a datação" : "—";
   }
   function fmtData(iso) {
     if (!iso) { return "—"; }
@@ -910,10 +998,22 @@ input.data-exame.herdada { color: var(--texto-fraco); border-style: dashed; }
     return p[2] + "/" + p[1] + "/" + p[0];
   }
 
+  /* Inteiro de campo digitado, com o MESMO criterio do banco (converterValor):
+     "3.5" nao e 3 (segunda revisao cega). A tela, a exportacao e a HPP
+     liam com parseInt e truncavam, enquanto o banco recusava -- e o texto e
+     a classificacao saiam de um numero que a propria tela nao gravava.
+     "3.0" e 3. Devolve NaN para o que nao e inteiro. */
+  function inteiroDe(v) {
+    if (v === undefined || v === null || v === "") { return NaN; }
+    var t = String(v).trim();
+    return /^-?\d+(\.0+)?$/.test(t) ? parseInt(t, 10) : NaN;
+  }
+  function naoInteiro(k) { return !!get(k) && isNaN(inteiroDe(get(k))); }
+
   /* Intervalo entre gestacoes, derivado do ano do ultimo parto (318).
      Contra o ano corrente enquanto nao existe data_consulta (pendencia 15). */
   function intervaloPartos() {
-    var ano = parseInt(get("ano_ult_parto"), 10);
+    var ano = inteiroDe(get("ano_ult_parto"));
     if (isNaN(ano)) { return null; }
     var d = new Date().getFullYear() - ano;
     return (d < 0 || d > 60) ? null : d;
@@ -1044,28 +1144,26 @@ input.data-exame.herdada { color: var(--texto-fraco); border-style: dashed; }
     var spo2Imputada = !spo2Medida;
     var spo2Usada = spo2Medida || "97";
 
-    /* igSem em semanas decimais; a IG informada por USG ("24s 3d") tem de ser
-       interpretada, e se nao der para ler o numero o insumo conta como ausente
-       em vez de virar zero. A leitura e ESTRITA (2026-10-14): o texto inteiro
-       tem de ser semanas e, opcionalmente, dias de 0 a 6 -- "30s", "30s 2d",
-       "30 sem 2 d", "30 semanas e 2 dias". A leitura antiga pegava o primeiro
-       numero com "s" e o proximo numero qualquer: "30s por USG de 12s" virava
-       31s5d, "30,5s" virava 5 semanas e "30s 9d" passava. */
-    var igCalc = calcIG(), igInfTxt = get("ig_informada"), igSem = null;
-    var igIlegivel = false, igForaFaixa = false;
-    if (igInfTxt) {
-      // Tambem "30+2", "30s+2d" e "30s, 2d" (revisao cega): sem ambiguidade.
-      var igT = String(igInfTxt).trim();
-      var m = igT.match(/^(\d{1,3})\s*(?:semanas?|sem|s)\.?(?:\s*(?:,|e|\+)?\s*([0-6])\s*(?:dias?|d)\.?)?$/i) ||
-        igT.match(/^(\d{1,3})\s*\+\s*([0-6])\s*(?:dias?|d)?\.?$/i);
-      if (m) { igSem = parseInt(m[1], 10) + (m[2] ? parseInt(m[2], 10) / 7 : 0); }
-      else { igIlegivel = true; }
-      /* Acima de 45 semanas nao e gestacao -- e quase sempre um zero a mais
-         ("280s" por "28s"), que dava fullPIERS de 0,0%. Mesmo teto que a IG
-         pela DUM ja tinha (calcIG, 320 dias). Nao e insumo, e o cartao diz. */
-      if (igSem !== null && igSem > 45) { igSem = null; igForaFaixa = true; }
-    } else if (igCalc) {
-      igSem = igCalc.sem + igCalc.dias / 7;
+    /* igSem em semanas decimais, da IG ADOTADA (D-46): DUM ou ultrassom de
+       datacao, contada ate a data da consulta. Ate a 2a rodada havia um campo
+       de IG digitada em texto ("24s 3d"), com leitura estrita; ele saiu da
+       tela -- o quadro do ultrassom faz o papel dele, com data e numero, e
+       nao ha mais texto a interpretar. Com DUM e ultrassom e sem a escolha,
+       nao ha IG: o insumo falta e o cartao diz por que. */
+    var ga = igAdotada(), igSem = null, igForaFaixa = false, igMotivo = null;
+    if (ga.ig) {
+      igSem = ga.ig.sem + ga.ig.dias / 7;
+      /* Acima de 45 semanas nao e gestacao -- e quase sempre data digitada
+         errada. Nao e insumo, e o cartao diz. */
+      if (igSem > 45) { igSem = null; igForaFaixa = true; }
+    } else if (!ga.pendente) {
+      // Sem IG por causa do ultrassom: o cartao diz o que impede, em vez de
+      // so "falta" -- sobretudo o dia em branco, que nao vira 0 (D-46).
+      var uz = lerIGUsg();
+      var dz = get("dum_incerta") ? {} : lerIGDum();
+      if (uz.fora) { igForaFaixa = true; igMotivo = "fora da faixa — " + uz.fora; }
+      else if (uz.falta) { igMotivo = "ultrassom de datação incompleto"; }
+      else if (dz.fora) { igForaFaixa = true; igMotivo = "fora da faixa — " + dz.fora; }
     }
 
     // Numero sem unidade nao e insumo: crUmol so existe com os DOIS presentes.
@@ -1096,7 +1194,8 @@ input.data-exame.herdada { color: var(--texto-fraco); border-style: dashed; }
     var pode = igSem !== null && dorDisp !== null && crUmol !== null &&
                !isNaN(plt) && !isNaN(ast) && !isNaN(spo2Num);
     return {
-      igCalc: igCalc, igInfTxt: igInfTxt, igSem: igSem, igIlegivel: igIlegivel, igForaFaixa: igForaFaixa,
+      igAdotada: ga.ig, igOrigem: ga.origem, igPendente: ga.pendente, igSem: igSem, igForaFaixa: igForaFaixa,
+      igMotivo: igMotivo,
       crBruto: crBruto, crUnid: crUnid, crUmol: crUmol,
       plt: plt, pltFora: pq.fora, ast: ast,
       spo2Imputada: spo2Imputada, spo2Usada: spo2Usada, spo2Num: spo2Num,
@@ -1139,7 +1238,7 @@ input.data-exame.herdada { color: var(--texto-fraco); border-style: dashed; }
     // O corte de 100.000/mm3 do Quadro 5 e, nessa unidade, 100. Fora da faixa
     // do campo nao e insumo (plaquetasMil).
     var pq = plaquetasMil(), plaq = pq.v;
-    var np = parseInt(get("np"), 10), ncesa = parseInt(get("ncesa"), 10);
+    var np = inteiroDe(get("np")), ncesa = inteiroDe(get("ncesa"));
     /* Primigesta: sem gestacao anterior, cesarea previa, partos vaginais e HPP
        anterior nao se aplicam -- saem do cartao e da exportacao, e nada e
        gravado no lugar deles: as celulas ficam vazias. So com os campos de
@@ -1229,16 +1328,18 @@ input.data-exame.herdada { color: var(--texto-fraco); border-style: dashed; }
        imputacao automatica. */
     var z = insumosPiers();
     var spo2Imputada = z.spo2Imputada, spo2Usada = z.spo2Usada, spo2Num = z.spo2Num;
-    var igCalc = z.igCalc, igInfTxt = z.igInfTxt, igSem = z.igSem;
+    var igSem = z.igSem;
     var crBruto = z.crBruto, crUnid = z.crUnid, crUmol = z.crUmol;
     var plt = z.plt, ast = z.ast, dorDisp = z.dorDisp;
 
     var estado = PIERS.map(function (i) {
       if (i.k === "spo2") { return { i: i, tem: true, imputado: spo2Imputada, valor: spo2Usada + "%" }; }
       if (i.k === "ig") {
-        var v = igInfTxt || (igCalc ? igCalc.sem + "s " + igCalc.dias + "d" : null);
-        if (z.igForaFaixa) { return { i: i, tem: false, imputado: false, foraFaixa: true, foraTxt: "fora da faixa (até 45 semanas)", valor: null }; }
-        if (z.igIlegivel) { return { i: i, tem: false, imputado: false, foraFaixa: true, foraTxt: "não reconhecida — use o formato 30s 2d", valor: null }; }
+        // A IG diz de onde veio (D-46): DUM ou ultrassom de datacao.
+        var v = z.igAdotada ? fmtIG(z.igAdotada) + (z.igOrigem === "usg" ? " (ultrassom)" : " (DUM)") : null;
+        if (z.igForaFaixa) { return { i: i, tem: false, imputado: false, foraFaixa: true, foraTxt: z.igMotivo || "fora da faixa (até 45 semanas)", valor: null }; }
+        if (z.igMotivo) { return { i: i, tem: false, imputado: false, foraFaixa: true, foraTxt: z.igMotivo, motivo: z.igMotivo, valor: null }; }
+        if (z.igPendente) { return { i: i, tem: false, imputado: false, foraFaixa: true, foraTxt: "escolha a datação em Gestação atual", pendente: true, valor: null }; }
         return { i: i, tem: igSem !== null, imputado: false, valor: v };
       }
       var g = get(i.k);
@@ -1313,7 +1414,9 @@ input.data-exame.herdada { color: var(--texto-fraco); border-style: dashed; }
       valorTxt = "—";
       var quem = faltando.map(function (x) {
         return x.semUnidade ? x.i.n + " (falta a unidade)"
-          : x.foraFaixa ? x.i.n + (x.i.k === "ig" && z.igIlegivel ? " (não reconhecida)" : " (fora da faixa)") : x.i.n;
+          : x.pendente ? x.i.n + " (escolha a datação: DUM ou ultrassom)"
+          : x.motivo ? x.i.n + " (" + x.motivo + ")"
+          : x.foraFaixa ? x.i.n + " (fora da faixa)" : x.i.n;
       });
       if (dorDisp === null && quem.indexOf("Dor torácica") < 0 && quem.indexOf("Dispneia") < 0) {
         quem.push("dor torácica e/ou dispneia");
@@ -1468,28 +1571,93 @@ input.data-exame.herdada { color: var(--texto-fraco); border-style: dashed; }
       "</div>";
   };
 
+  /* ---- datacao: campos derivados e o quadro da escolha (D-46) ----------
+     Derivado e campo SO DE LEITURA, atualizado no lugar por
+     atualizarDerivados() -- redesenhar a tela a cada tecla nas semanas do
+     ultrassom tiraria o cursor do campo. */
+  function valorDerivado(alvo) {
+    var incerta = !!get("dum_incerta");
+    if (alvo === "dpp") { return incerta || !calcDPP() ? "" : fmtData(calcDPP()); }
+    if (alvo === "ig-dum") { return incerta ? "" : fmtIG(calcIG()); }
+    var u = lerIGUsg();
+    if (alvo === "dpp-usg") { return u.dpp ? fmtData(u.dpp) : ""; }
+    if (alvo === "ig-usg") { return fmtIG(u.ig); }
+    return "";
+  }
+  function vazioDerivado(alvo) {
+    if (alvo === "dpp" || alvo === "ig-dum") {
+      return get("dum_incerta") ? "DUM incerta" : lerIGDum().fora ? "fora do cálculo" : "informe a DUM";
+    }
+    var u = lerIGUsg();
+    return u.vazio ? "informe o ultrassom" : (u.falta || u.fora) ? "incompleto" : "";
+  }
+  function campoDerivado(alvo, rotulo, selo) {
+    return '<div class="campo campo--m campo--derivado"><label>' + rotulo +
+      ' <span class="selo-derivado">' + esc(selo) + "</span></label>" +
+      '<input data-derivado="' + alvo + '" value="' + esc(valorDerivado(alvo)) +
+      '" readonly placeholder="' + esc(vazioDerivado(alvo)) + '"></div>';
+  }
+  function htmlDatacao() {
+    var a = igAdotada(), u = lerIGUsg(), h = "";
+    var dz = get("dum_incerta") ? {} : lerIGDum();
+    if (dz.fora) {
+      h += '<div class="aviso aviso--atencao"><span>⚠</span><div><b>A DUM não entra no cálculo.</b> ' +
+        esc(dz.fora.charAt(0).toUpperCase() + dz.fora.slice(1)) + ". Corrija a data ou marque “DUM incerta”.</div></div>";
+    }
+    if (u.falta || u.fora) {
+      h += '<div class="aviso aviso--atencao"><span>⚠</span><div><b>O ultrassom de datação não entra no cálculo.</b> ' +
+        esc(u.falta ? "Informe " + u.falta + "." : u.fora.charAt(0).toUpperCase() + u.fora.slice(1) + ".") + "</div></div>";
+    }
+    if (a.ambas) {
+      var dif = Math.abs(a.usg.total - a.dum.total);
+      h += '<div class="aviso aviso--info"><span>i</span><div><b>' +
+        (dif === 0 ? "DUM e ultrassom dão a mesma IG." : "DUM e ultrassom diferem em " + dif + " dia(s).") + "</b> " +
+        "Escolha qual datação vale nesta consulta — a tela não redata sozinha.</div></div>" +
+        grupoLinhas(linha("Datação adotada", null, "ig_adotada", [{ v: "dum", r: "DUM" }, { v: "usg", r: "Ultrassom" }]));
+      if (a.pendente) {
+        h += '<small style="display:block;margin:4px 0 12px;color:#a03428;font-weight:600">Sem a escolha, a idade ' +
+          "gestacional não entra no cabeçalho, nas calculadoras nem no banco.</small>";
+      }
+    } else if (a.ig) {
+      h += '<p class="campo__dica" style="margin:0 0 12px">Datação: ' +
+        (a.origem === "usg" ? "pelo ultrassom" + (get("dum_incerta") ? " (DUM incerta)" : "") : "pela DUM") + ".</p>";
+    } else if (get("dum_incerta")) {
+      h += '<div class="aviso aviso--atencao"><span>⚠</span><div><b>DUM incerta e sem ultrassom de datação.</b> ' +
+        "Sem idade gestacional nesta consulta.</div></div>";
+    }
+    return h;
+  }
+
   telas.gesta = function () {
-    var ig = calcIG(), dpp = calcDPP();
-    var igInf = get("ig_informada");
+    var incerta = !!get("dum_incerta");
     var h = '<h2 class="painel__titulo">Gestação atual</h2>' +
-      '<p class="painel__nota">Data provável do parto e idade gestacional são calculadas a partir da DUM. ' +
-      "Corrigir a IG por ultrassonografia é registrado como informada.</p>" +
-      '<div class="campos">' +
-      campoData("dum", "Data da última menstruação", "350", "m");
+      '<p class="painel__nota">A idade gestacional sai da DUM ou do ultrassom de datação, contada até a data ' +
+      "da consulta. Com as duas, quem atende escolhe qual vale — a tela não redata sozinha.</p>";
 
-    h += '<div class="campo campo--m campo--derivado"><label>Data provável do parto ' + cod("351") +
-      ' <span class="selo-derivado">por DUM</span></label>' +
-      '<input data-derivado="dpp" value="' + (dpp ? fmtData(dpp) : "") +
-      '" readonly placeholder="informe a DUM">' +
-      '<span class="campo__dica">regra de Naegele: DUM + 280 dias</span></div>';
+    /* Dois quadros (2a rodada, D-46). A DUM incerta continua na tela e no
+       banco, riscada e fora do calculo: "inativar" nao e apagar (D-16). */
+    h += '<div class="datacao"><div class="secao"><div class="secao__titulo">Pela DUM</div><div class="campos">' +
+      campoData("dum", "Data da última menstruação", "350", "m")
+        .replace('<input type="date"', '<input type="date"' + (incerta ? ' disabled class="dum-incerta"' : "")) +
+      '<div class="campo campo--m"><label>Confiabilidade da DUM</label><div>' +
+      '<button type="button" class="atalho' + (incerta ? " feito" : "") + '" data-dum-incerta="1" aria-pressed="' +
+      incerta + '">DUM incerta</button></div>' +
+      '<span class="campo__dica">' + (incerta ? "fora do cálculo — clique de novo para usar a DUM"
+        : "clique se a paciente não tem certeza da data") + "</span></div>" +
+      campoDerivado("dpp", "Data provável do parto " + cod("351"), "por DUM") +
+      campoDerivado("ig-dum", "IG na consulta " + cod("352/353"), "por DUM") +
+      "</div></div>";
 
-    h += '<div class="campo campo--m' + (igInf ? "" : " campo--derivado") + '"><label>Idade gestacional ' + cod("352/353") +
-      (igInf ? ' <span class="selo-alerta">informada</span>' : ' <span class="selo-derivado">por DUM</span>') + "</label>" +
-      '<input id="ig-campo" value="' + (igInf ? igInf : (ig ? ig.sem + "s " + ig.dias + "d" : "")) +
-      '" placeholder="' + (ig ? ig.sem + "s " + ig.dias + "d" : "ex.: 24s 3d") + '">' +
-      '<span class="campo__dica">' + (igInf && ig ? "difere do cálculo pela DUM" : "editável — corrija se houver USG") + "</span></div>";
+    h += '<div class="secao"><div class="secao__titulo">Pelo ultrassom de datação</div><div class="campos">' +
+      campoData("usg_data", "Data do ultrassom", null, "m") +
+      campoNum("usg_ig_sem", "IG no ultrassom — semanas", null, 0, 45) +
+      campoNum("usg_ig_dias", "IG no ultrassom — dias", null, 0, 6, "0 se o laudo diz só semanas") +
+      campoDerivado("dpp-usg", "Data provável do parto", "por ultrassom") +
+      campoDerivado("ig-usg", "IG na consulta", "por ultrassom") +
+      "</div></div></div>";
 
-    h += "</div>";
+    // Atualizado no lugar por atualizarDerivados(): nao tem campo de digitar.
+    h += '<div data-derivado="datacao">' + htmlDatacao() + "</div>";
 
     // 370 e CARACTERISTICA desta gestacao, nao intercorrencia -- por isso fica
     // junto de DUM/DPP/IG. Nao confundir com 253, gestacao gemelar na FAMILIA
@@ -1521,7 +1689,7 @@ input.data-exame.herdada { color: var(--texto-fraco); border-style: dashed; }
 
     // Gestacoes anteriores e antecedente: entra aqui como secao micro, e e a
     // PRIMEIRA do bloco desde a rodada 1 de feedback (D-42, 2026-10-14).
-    var ng = parseInt(get("ng"), 10);
+    var ng = inteiroDe(get("ng"));
     /* A pergunta explicita substitui a deducao por 300 = 0. Deduzir confundia
        "nunca engravidou" com "nao perguntei" -- e o mesmo defeito que D-06
        proibe nos itens sim/nao. Todo o resto do bloco depende da resposta. */
@@ -1535,7 +1703,7 @@ input.data-exame.herdada { color: var(--texto-fraco); border-style: dashed; }
     var CHAVES_GEST = chavesGestAnt();
 
     if (teveGest) {
-      var np = parseInt(get("np"), 10), na = parseInt(get("na"), 10);
+      var np = inteiroDe(get("np")), na = inteiroDe(get("na"));
       // O ano do ultimo parto so faz sentido se houve parto: com np = 0 (so
       // abortos) nao existe ultimo parto para datar.
       var houveParto = !isNaN(np) && np > 0;
@@ -1567,7 +1735,7 @@ input.data-exame.herdada { color: var(--texto-fraco); border-style: dashed; }
       }
       // Cesarea e um tipo de parto, entao o numero delas nao pode passar do
       // total de partos. Aviso, nunca bloqueio (invariante 9).
-      var ncesa = parseInt(get("ncesa"), 10);
+      var ncesa = inteiroDe(get("ncesa"));
       if (!isNaN(np) && !isNaN(ncesa) && ncesa > np) {
         h += '<div class="aviso aviso--atencao" style="margin-top:10px"><span>⚠</span><div>' +
           "<b>Cesáreas (" + ncesa + ") passa do nº de partos (" + np + ").</b>" +
@@ -1603,7 +1771,7 @@ input.data-exame.herdada { color: var(--texto-fraco); border-style: dashed; }
     // condicionais soltos no fim, que era o que deixava "Quais alergias?" a
     // onze linhas de distancia de "Alergias". CSS Grid absorve a altura
     // desigual sem quebrar as 2 colunas (ver .linhas-cond).
-    h += '<div class="secao" style="margin-top:20px"><div class="secao__titulo">Dela</div>';
+    h += '<div class="secao" style="margin-top:20px"><div class="secao__titulo">Pessoais</div>';
     var linhasPes = "";
     PESSOAIS.forEach(function (c) {
       var rot = esc(c.nome) + (c.dica
@@ -1639,9 +1807,9 @@ input.data-exame.herdada { color: var(--texto-fraco); border-style: dashed; }
     // nao ha validacao bloqueando -- ver D-15.
     h += "</div>";
 
-    h += campoArea("outr", "Outras observações sobre ela", "217");
+    h += campoArea("outr", "Outras observações pessoais", "217");
 
-    h += '<div class="secao" style="margin-top:20px"><div class="secao__titulo">Da família</div>';
+    h += '<div class="secao" style="margin-top:20px"><div class="secao__titulo">Familiares</div>';
     var linhasFam = "";
     FAMILIARES.forEach(function (c) {
       linhasFam += linha(esc(c.nome), c.cod, "fam_" + c.id, SIM_NAO);
@@ -1691,7 +1859,7 @@ input.data-exame.herdada { color: var(--texto-fraco); border-style: dashed; }
   };
 
   telas.exame = function () {
-    var ig = calcIG();
+    var ig = igAdotada().ig;
     var h = '<h2 class="painel__titulo">Exame físico</h2>' +
       '<p class="painel__nota">Cada item é respondido no próprio controle.</p>';
 
@@ -1973,6 +2141,22 @@ input.data-exame.herdada { color: var(--texto-fraco); border-style: dashed; }
     { v: "cormica", r: "Córmica" }, { v: "nao_avaliavel", r: "Não avaliável" }
   ];
   var NORMAL_ALTERADO = [{ v: "normal", r: "Normal" }, { v: "alterado", r: "Alterado" }];
+  /* 2a rodada (D-46). "Nao avaliado" e resposta GRAVADA (D-43): quem viu o
+     exame declara que o parametro nao estava no laudo -- diferente de em
+     branco. So os marcadores de 1o trimestre e o colo oferecem. */
+  var ACHADO_NA = NORMAL_ALTERADO.concat([{ v: "nao_avaliado", r: "Não avaliado" }]);
+  // A translucencia nucal e feminina: "alterada", "nao avaliada".
+  var ACHADO_NA_F = [{ v: "normal", r: "Normal" }, { v: "alterado", r: "Alterada" }, { v: "nao_avaliado", r: "Não avaliada" }];
+  var LOCAIS_EXAME = [{ v: "mejc", r: "MEJC" }, { v: "outro_servico", r: "Outro serviço" }];
+  var LOCALIZACOES_PLACENTA = [
+    { v: "anterior", r: "Anterior" }, { v: "posterior", r: "Posterior" }, { v: "fundica", r: "Fúndica" },
+    { v: "lateral_direita", r: "Lateral direita" }, { v: "lateral_esquerda", r: "Lateral esquerda" }
+  ];
+  // Grau de maturacao placentaria como o laudo traz (Grannum, 0 a III).
+  var GRAUS_PLACENTA = [
+    { v: "grau_0", r: "Grau 0" }, { v: "grau_1", r: "Grau I" }, { v: "grau_2", r: "Grau II" }, { v: "grau_3", r: "Grau III" }
+  ];
+  var CAMPOS_MORF1 = ["translucencia_nucal", "translucencia_nucal_mm", "osso_nasal", "ducto_venoso"];
 
   /* So estas duas modalidades tem feto para medir. Numa radiografia de torax
      "Doppler de arteria umbilical" nao e inaplicavel -- e INEXISTENTE, que e
@@ -1984,8 +2168,10 @@ input.data-exame.herdada { color: var(--texto-fraco); border-style: dashed; }
     "tipo", "ig_semanas", "ig_dias", "peso_fetal_estimado_g", "peso_fetal_percentil",
     "apresentacao", "liquido_amniotico", "liquido_amniotico_medida_cm",
     "placenta", "placenta_observacao", "colo_uterino", "colo_uterino_medida_mm",
-    "doppler_uterinas", "doppler_umbilical", "doppler_cerebral_media", "doppler_observacao"
-  ];
+    "doppler_uterinas", "doppler_umbilical", "doppler_cerebral_media", "doppler_observacao",
+    // 2a rodada (D-46): tambem so existem em exame obstetrico.
+    "resultado_geral", "ila_cm", "maior_bolsao_cm", "placenta_localizacao", "placenta_grau"
+  ].concat(CAMPOS_MORF1);
   var DOPPLERS = [
     { c: "doppler_uterinas", r: "uterinas" },
     { c: "doppler_umbilical", r: "umbilical" },
@@ -2003,8 +2189,20 @@ input.data-exame.herdada { color: var(--texto-fraco); border-style: dashed; }
      Nao vira linha no banco (montarExames) e, pela mesma razao, nao vira
      paragrafo na exportacao nem entra nas contagens: "exame nao especificado"
      no meio da evolucao do AGHU e ruido que parece dado faltando. */
-  function exameVazio(e) { return !Object.keys(e).length; }
+  /* Exame aberto por atalho (2a rodada, D-45) ja nasce com modalidade e
+     finalidade. Se nada alem disso for preenchido, e o mesmo "Registrar"
+     clicado por engano -- e um "morfologico de 1o trimestre" sem nenhum dado
+     no banco afirmaria um exame que pode nao ter sido feito. */
+  var FINALIDADES_ATALHO = ["morfologico_1tri", "morfologico_2tri"];
+  var presetDoExame = new WeakMap();
+  function exameVazio(e) {
+    var p = presetDoExame.get(e) || {};
+    return Object.keys(e).every(function (k) { return p[k] !== undefined && p[k] === e[k]; });
+  }
   function examesPreenchidos() { return exames.filter(function (e) { return !exameVazio(e); }); }
+  function temMorf1Preenchido(e) {
+    return !!e && CAMPOS_MORF1.some(function (c) { return e[c] !== undefined && e[c] !== ""; });
+  }
   function temObstetricoPreenchido(e) {
     if (!e) { return false; }
     return CAMPOS_OBSTETRICOS.some(function (c) { return e[c] !== undefined && e[c] !== ""; });
@@ -2046,6 +2244,21 @@ input.data-exame.herdada { color: var(--texto-fraco); border-style: dashed; }
     return '<div class="campo campo--p"><label>' + esc(r) + "</label>" +
       '<input type="text" inputmode="decimal" data-num data-ex="' + c + '" value="' + esc(exGet(c)) + '">' +
       (dica ? '<span class="campo__dica">' + esc(dica) + "</span>" : "") + "</div>";
+  }
+  /* Medida com "Nao avaliado" ao lado (D-46): a resposta trava a medida que
+     ainda esta vazia. Medida ja digitada nunca some nem trava -- vira aviso
+     com descarte (avisoMedidaNA), porque a contradicao e da pessoa resolver. */
+  function exNumNA(c, r, triCampo) {
+    var trava = exGet(triCampo) === "nao_avaliado" && !exGet(c);
+    return exNum(c, r).replace("<input ", trava ? '<input disabled title="Não avaliado" ' : "<input ");
+  }
+  function avisoMedidaNA(c, triCampo, nome) {
+    if (exGet(triCampo) !== "nao_avaliado" || !exGet(c)) { return ""; }
+    return '<div class="aviso aviso--atencao" style="margin-top:8px"><span>⚠</span><div>' +
+      "<b>" + esc(nome) + " está como “Não avaliado” e há medida digitada.</b> " +
+      "A medida continua aqui — corrija a resposta ou descarte, mas o sistema não apaga sozinho." +
+      '<div style="margin-top:6px"><button type="button" class="atalho" data-ex-descartar="' + c + '">' +
+      "Descartar a medida</button></div></div></div>";
   }
   function exArea(c, r) {
     return '<div class="campo campo--full"><label>' + esc(r) + "</label>" +
@@ -2123,7 +2336,7 @@ input.data-exame.herdada { color: var(--texto-fraco); border-style: dashed; }
       indicesPorData().forEach(function (i) {
         var e = exames[i], obst = ehObstetrico(e);
         var colo = e.colo_uterino_medida_mm ? e.colo_uterino_medida_mm + " mm"
-          : (e.colo_uterino ? rotuloDe(NORMAL_ALTERADO, e.colo_uterino) : "—");
+          : (e.colo_uterino ? rotuloDe(ACHADO_NA, e.colo_uterino) : "—");
         h += '<tr' + (i === exameEdit ? ' style="background:#eef6fb"' : "") + ">" +
           '<td class="grade__nome">' + (e.data_exame ? fmtData(e.data_exame) :
             '<span style="color:#c0392b">sem data</span>') + "</td>" +
@@ -2143,9 +2356,19 @@ input.data-exame.herdada { color: var(--texto-fraco); border-style: dashed; }
     }
 
     if (exameEdit === null) {
-      h += '<div style="margin-top:14px">' +
-        '<button type="button" class="botao botao--principal" data-ex-novo="1"' +
-        (examesTravados() ? " disabled" : "") + ">Registrar exame de imagem</button></div>";
+      /* Os dois morfologicos tem atalho proprio (2a rodada, D-45): na 1a
+         consulta e comum precisar dos dois, e cada um abre um exame ja com
+         modalidade e finalidade marcadas -- e a escolha de quem clicou, nao
+         inferencia (D-10). Exame aberto pelo atalho e nao preenchido conta
+         como vazio (exameVazio): nao vira linha no banco. */
+      var dis = examesTravados() ? " disabled" : "";
+      h += '<div style="margin-top:14px;display:flex;gap:8px;flex-wrap:wrap">' +
+        '<button type="button" class="botao botao--principal" data-ex-novo="1"' + dis +
+        ">Registrar exame de imagem</button>" +
+        '<button type="button" class="botao" data-ex-novo="morfologico_1tri"' + dis +
+        ">+ Morfológico de 1º trimestre</button>" +
+        '<button type="button" class="botao" data-ex-novo="morfologico_2tri"' + dis +
+        ">+ Morfológico de 2º trimestre</button></div>";
       return h;
     }
 
@@ -2164,9 +2387,26 @@ input.data-exame.herdada { color: var(--texto-fraco); border-style: dashed; }
     if (e.modalidade === "outro" || e.modalidade_outro) {
       h += '<div class="campos">' + exTexto("modalidade_outro", "Qual exame", "g") + "</div>";
     }
+    /* "Indicacao" saiu da tela na 2a rodada (D-45), a pedido dos medicos; a
+       coluna continua no banco, como os campos 650-652 (D-34).
+       Onde foi feito (D-46): MEJC ou outro servico. O nome do servico so e
+       perguntado quando NAO e a MEJC -- sem resposta, continua a vista (D-14);
+       com MEJC e um nome ja digitado, o nome fica, marcado, com descarte. */
+    var loc = e.local_realizacao;
     h += '<div class="campos">' +
-      exTexto("indicacao", "Indicação — por que foi pedido", "g") +
-      exTexto("servico", "Onde foi feito", "g") + "</div>";
+      exTri("local_realizacao", "Onde foi feito", LOCAIS_EXAME, "g");
+    if (loc !== "mejc") {
+      h += exTexto("servico", loc === "outro_servico" ? "Qual serviço" : "Serviço onde foi feito", "g");
+    }
+    h += "</div>";
+    if (loc === "mejc" && e.servico) {
+      h += '<div class="aviso aviso--atencao"><span>⚠</span><div>' +
+        "<b>O exame está marcado como feito na MEJC, e há outro serviço digitado.</b> " +
+        "O texto continua aqui — corrija a resposta ou descarte, mas o sistema não apaga sozinho." +
+        '<div class="campos" style="margin-top:6px">' + exTexto("servico", "Serviço digitado", "g") + "</div>" +
+        '<div style="margin-top:6px"><button type="button" class="atalho" data-ex-descartar="servico">' +
+        "Descartar o serviço</button></div></div></div>";
+    }
 
     var obst = ehObstetrico(e), orfao = !obst && temObstetricoPreenchido(e);
     if (obst || orfao) {
@@ -2179,9 +2419,14 @@ input.data-exame.herdada { color: var(--texto-fraco); border-style: dashed; }
           '<div style="margin-top:6px"><button type="button" class="atalho" data-ex-descartar-obst="1">' +
           "Descartar os achados obstétricos</button></div></div></div>";
       }
+      /* Marcadores gerais do ultrassom (D-46): resultado geral, ILA e maior
+         bolsao separados, placenta com localizacao e grau de maturacao.
+         "Maior bolsao OU ILA" saiu da tela: um numero so nao dizia qual dos
+         dois era, e a coluna antiga fica no banco. */
       h += '<div class="secao__titulo">Achados obstétricos</div>' +
         '<div class="campos">' +
         exSel("tipo", "Finalidade do ultrassom", FINALIDADES_USG, "g") +
+        exTri("resultado_geral", "Resultado geral do ultrassom", NORMAL_ALTERADO, "g") +
         exNum("ig_semanas", "IG pelo exame — semanas", "como está no laudo") +
         exNum("ig_dias", "IG — dias") +
         exNum("peso_fetal_estimado_g", "Peso fetal estimado (g)") +
@@ -2190,12 +2435,45 @@ input.data-exame.herdada { color: var(--texto-fraco); border-style: dashed; }
         "</div>";
       h += '<div class="campos">' +
         exTri("liquido_amniotico", "Líquido amniótico", NORMAL_ALTERADO) +
-        exNum("liquido_amniotico_medida_cm", "Maior bolsão ou ILA (cm)") +
-        exSel("placenta", "Placenta", PLACENTAS) +
+        exNum("ila_cm", "ILA (cm)") +
+        exNum("maior_bolsao_cm", "Maior bolsão (cm)") +
+        "</div>";
+      h += '<div class="campos">' +
+        exSel("placenta_localizacao", "Placenta — localização", LOCALIZACOES_PLACENTA) +
+        exSel("placenta", "Placenta — inserção", PLACENTAS) +
+        exSel("placenta_grau", "Placenta — grau de maturação", GRAUS_PLACENTA) +
         exTexto("placenta_observacao", "Placenta — observação", "g") +
-        exTri("colo_uterino", "Colo do útero", NORMAL_ALTERADO) +
-        exNum("colo_uterino_medida_mm", "Colo — comprimento (mm)") +
-        "</div></div>";
+        "</div>";
+      h += '<div class="campos">' +
+        exTri("colo_uterino", "Colo do útero", ACHADO_NA) +
+        exNumNA("colo_uterino_medida_mm", "Colo — comprimento (mm)", "colo_uterino") +
+        "</div>" + avisoMedidaNA("colo_uterino_medida_mm", "colo_uterino", "Colo") + "</div>";
+
+      /* Marcadores de 1o trimestre (D-46): so no morfologico de 1o trimestre.
+         A FINALIDADE e a pergunta governante, visivel acima (D-18); trocada a
+         finalidade com marcador preenchido, ele vira orfao com descarte
+         (D-16). "Nao avaliado" e resposta gravada, diferente de em branco
+         (D-43), e trava a medida. */
+      var morf1 = e.tipo === "morfologico_1tri", orfaoMorf = !morf1 && temMorf1Preenchido(e);
+      if (morf1 || orfaoMorf) {
+        h += '<div class="secao" style="margin-top:14px">';
+        if (orfaoMorf) {
+          h += '<div class="aviso aviso--atencao"><span>⚠</span><div>' +
+            "<b>Marcadores de 1º trimestre preenchidos, e a finalidade agora é “" +
+            esc(rotuloDe(FINALIDADES_USG, e.tipo) || "—") + "”.</b>" +
+            " Eles só existem no morfológico de 1º trimestre — mas o sistema não apaga sozinho." +
+            '<div style="margin-top:6px"><button type="button" class="atalho" data-ex-descartar-morf1="1">' +
+            "Descartar os marcadores de 1º trimestre</button></div></div></div>";
+        }
+        h += '<div class="secao__titulo">Marcadores de 1º trimestre</div><div class="campos">' +
+          exTri("translucencia_nucal", "Translucência nucal (TN)", ACHADO_NA_F, "g") +
+          exNumNA("translucencia_nucal_mm", "TN (mm)", "translucencia_nucal") +
+          exTri("osso_nasal", "Osso nasal", ACHADO_NA, "g") +
+          exTri("ducto_venoso", "Ducto venoso", ACHADO_NA, "g") +
+          "</div>" + avisoMedidaNA("translucencia_nucal_mm", "translucencia_nucal", "TN") +
+          '<small style="color:#93a2b1">Normal/Alterado é a leitura de quem viu o exame — osso nasal normal = ' +
+          "presente; ducto venoso normal = onda a positiva. A medida do colo fica no campo Colo, acima.</small></div>";
+      }
 
       h += '<div class="secao" style="margin-top:14px">' +
         '<div class="secao__titulo">Doppler</div>' +
@@ -2231,21 +2509,50 @@ input.data-exame.herdada { color: var(--texto-fraco); border-style: dashed; }
      existia. Enterrar um bloco inteiro dentro de outro faz parecer que o dado
      sumiu. Continua sinalizado como relevante sobretudo com diabetes, mas
      sempre alcancavel em um clique. */
+  /* Amplitude da glicemia de um momento (D-46): maior - menor, so com as
+     duas e com a menor nao passando da maior. Devolve numero ou null. */
+  function amplitudeGl(id) {
+    var mi = parseFloat(String(get("gl_" + id + "_min") || "").replace(",", "."));
+    var ma = parseFloat(String(get("gl_" + id + "_max") || "").replace(",", "."));
+    if (isNaN(mi) || isNaN(ma)) { return { mi: mi, ma: ma, v: null }; }
+    if (mi > ma) { return { mi: mi, ma: ma, v: null, erro: true }; }
+    return { mi: mi, ma: ma, v: Math.round((ma - mi) * 10) / 10 };
+  }
+  function celulaAmplitude(id) {
+    var a = amplitudeGl(id);
+    if (a.erro) { return '<b style="color:#d04b3f">menor &gt; maior</b>'; }
+    if (a.v === null) { return '<span class="vazio">—</span>'; }
+    return '<b style="font-size:15px;color:#2a3f54">' + String(a.v).replace(".", ",") + "</b>" +
+      '<small style="color:#93a2b1"> mg/dL</small>';
+  }
+
   telas.glice = function () {
     var h = '<h2 class="painel__titulo">Controle glicêmico</h2>' +
-      '<p class="painel__nota">Total de medidas e quantas ficaram fora da faixa, por momento do dia. ' +
-      "A proporção é calculada automaticamente.</p>";
+      '<p class="painel__nota">Total de medidas, quantas ficaram fora da meta, e a menor e a maior glicemia, ' +
+      "por momento do dia. A proporção e a amplitude são calculadas automaticamente.</p>";
 
+    /* Data do controle e tempo pos-prandial (2a rodada, D-46). O tempo era
+       texto livre (pendencia 2, 2026-08-07); as medicas pediram 1 h ou 2 h,
+       porque a meta muda com ele. O texto antigo saiu da tela, e a coluna
+       fica. Vale para os tres momentos pos-prandiais. */
+    h += '<div class="campos" style="margin-bottom:12px">' +
+      campoData("gl_data", "Data do controle glicêmico", null, "m") +
+      campoTri("gl_pp", "Medidas pós-prandiais", null,
+        [{ v: "uma_hora", r: "1 h após a refeição" }, { v: "duas_horas", r: "2 h após a refeição" }], "g") +
+      "</div>";
 
     var somaT = 0, somaA = 0, temSoma = false;
     h += '<div class="rolagem-tabela">' +
       '<table class="grade"><thead><tr><th class="rot">Momento</th>' +
-      "<th>Total de medidas</th><th>Alteradas</th><th>Proporção</th></tr></thead><tbody>";
+      "<th>Total de medidas</th><th>Alteradas</th><th>Proporção</th>" +
+      "<th>Menor (mg/dL)</th><th>Maior (mg/dL)</th><th>Amplitude</th></tr></thead><tbody>";
     GLICEMIA.forEach(function (g) {
-      var t = parseInt(get("gl_" + g.id + "_t"), 10), a = parseInt(get("gl_" + g.id + "_a"), 10);
+      var t = inteiroDe(get("gl_" + g.id + "_t")), a = inteiroDe(get("gl_" + g.id + "_a"));
       var erro = !isNaN(t) && !isNaN(a) && a > t;
       var prop;
-      if (erro) {
+      if (naoInteiro("gl_" + g.id + "_t") || naoInteiro("gl_" + g.id + "_a")) {
+        prop = '<b style="color:#d04b3f">não é inteiro</b>';
+      } else if (erro) {
         prop = '<b style="color:#d04b3f">alteradas &gt; total</b>';
       } else if (!isNaN(t) && !isNaN(a) && t > 0) {
         var pct = Math.round(a / t * 100);
@@ -2260,42 +2567,53 @@ input.data-exame.herdada { color: var(--texto-fraco); border-style: dashed; }
       // Campo numerico como texto: ver o comentario em campoNum. Aqui o defeito
       // aparecia com forca porque a grade redesenha a cada tecla para recalcular
       // a proporcao.
-      h += '<tr><td class="grade__nome">' + esc(g.nome) +
-        "<small>faixa " + esc(g.faixa) + "</small></td>" +
+      // A faixa saiu do rotulo (2a rodada, D-45): com 1 h ou 2 h depois da
+      // refeicao a meta e outra, e a tela nao escreve meta nenhuma (D-25).
+      h += '<tr><td class="grade__nome">' + esc(g.nome) + "</td>" +
         '<td class="cel"><input type="text" inputmode="numeric" data-num style="width:64px;padding:4px;text-align:center" data-gl="' +
-        g.id + '_t" value="' + (get("gl_" + g.id + "_t") || "") + '"> ' + cod(g.tot) + "</td>" +
+        g.id + '_t" value="' + esc(get("gl_" + g.id + "_t") || "") + '"> ' + cod(g.tot) + "</td>" +
         '<td class="cel"><input type="text" inputmode="numeric" data-num style="width:64px;padding:4px;text-align:center" data-gl="' +
-        g.id + '_a" value="' + (get("gl_" + g.id + "_a") || "") + '"> ' + cod(g.alt) + "</td>" +
-        '<td class="cel">' + prop + "</td></tr>";
+        g.id + '_a" value="' + esc(get("gl_" + g.id + "_a") || "") + '"> ' + cod(g.alt) + "</td>" +
+        '<td class="cel">' + prop + "</td>" +
+        /* Menor e maior glicemia do momento e a AMPLITUDE (maior - menor):
+           o "delta" que as medicas pediram (D-46). E calculo, nao leitura:
+           a tela nao diz se a amplitude e grande. Nao e gravada -- sai das
+           duas colunas, como a proporcao. */
+        '<td class="cel"><input type="text" inputmode="decimal" data-num style="width:64px;padding:4px;text-align:center" data-gl="' +
+        g.id + '_min" value="' + esc(get("gl_" + g.id + "_min") || "") + '"></td>' +
+        '<td class="cel"><input type="text" inputmode="decimal" data-num style="width:64px;padding:4px;text-align:center" data-gl="' +
+        g.id + '_max" value="' + esc(get("gl_" + g.id + "_max") || "") + '"></td>' +
+        '<td class="cel">' + celulaAmplitude(g.id) + "</td></tr>";
     });
     if (temSoma) {
+      // Sem amplitude no periodo: juntar jejum e pos-prandial numa diferenca
+      // so nao mede variacao de nada.
       h += '<tr style="background:#f4f6f8"><td class="grade__nome"><b>No período</b></td>' +
         '<td class="cel"><b>' + somaT + "</b></td><td class=\"cel\"><b>" + somaA + "</b></td>" +
         '<td class="cel"><b style="font-size:16px;color:#2a3f54">' +
-        Math.round(somaA / somaT * 100) + "%</b></td></tr>";
+        Math.round(somaA / somaT * 100) + "%</b></td><td></td><td></td><td></td></tr>";
     }
     h += "</tbody></table></div>";
 
-    /* O tempo pos-prandial NAO e rotulo fixo do servico: cada paciente mede no
-       tempo que mede em casa, e quem atende digita o que ela informa (decisao
-       da medica, 2026-08-07, que fechou a pendencia 2). Texto livre de
-       proposito: a resposta vem em formas variadas. */
-    h += '<div class="campos" style="margin-top:12px">' +
-      campoTexto("gl_tempo", "Tempo entre a refeição e as medidas pós-prandiais", null, "g") +
-      "</div>";
+    /* O texto livre "Tempo entre a refeicao e as medidas pos-prandiais"
+       (pendencia 2) saiu da tela na 2a rodada: virou a escolha 1 h / 2 h
+       acima (D-46). A coluna glic_tempo_pos_prandial continua no banco. */
 
     /* Legenda do calculo. Diz o que o sistema FAZ e, sobretudo, o que ele NAO
        faz: ele nao classifica glicemia. A contagem de alteradas e informada por
-       quem preenche, comparando cada medida com a faixa. Escrever aqui um
-       limiar de normalidade seria inventar criterio clinico -- as quatro faixas
-       dos rotulos foram confirmadas pela medica em 2026-08-07 (pendencia 2),
-       incluindo o 70-300, que destoa das demais. */
+       quem preenche, comparando cada medida com a meta que adota. Escrever
+       aqui um limiar de normalidade seria inventar criterio clinico (D-25).
+       As quatro faixas fixas dos rotulos (pendencia 2, 2026-08-07) sairam na
+       2a rodada (D-45): a meta pos-prandial depende de a medida ser 1 h ou
+       2 h depois da refeicao. */
     h += '<p style="font-size:11px;color:#93a2b1;margin:10px 0 0;line-height:1.6;max-width:1000px">' +
       "<b>Como a proporção é calculada:</b> alteradas ÷ total de medidas, por momento do dia. " +
       "A linha <b>No período</b> soma os quatro momentos e recalcula sobre o total. " +
       "O sistema <b>não classifica</b> as glicemias: “alteradas” é a contagem que você informa, " +
-      "comparando cada medida com a faixa indicada ao lado do momento. " +
-      "Se “alteradas” passar do total, a linha sinaliza em vermelho e a proporção não é calculada." +
+      "comparando cada medida com a meta que você adota. " +
+      "Se “alteradas” passar do total, a linha sinaliza em vermelho e a proporção não é calculada. " +
+      "<b>Amplitude</b> é a maior menos a menor glicemia do momento; se a menor passar da maior, " +
+      "a linha sinaliza e a amplitude não é calculada." +
       "</p>";
 
     return h;
@@ -2332,6 +2650,19 @@ input.data-exame.herdada { color: var(--texto-fraco); border-style: dashed; }
      e o lugar da sintese de quem atende, e a tela nao interpreta (D-25) -- nada
      aqui e lido, resumido ou sugerido pelo formulario. Fica ANTES de Condutas
      porque e o que justifica a conduta. */
+  /* Data do retorno: da data da consulta, so com semanas inteiras. */
+  function dataRetorno() {
+    var sem = inteiroDe(get("retorno"));
+    if (!sem || sem < 1) { return null; }
+    var d = dataReferencia(); d.setDate(d.getDate() + sem * 7);
+    return isoLocal(d);
+  }
+  function htmlRetorno() {
+    if (naoInteiro("retorno")) { return '<span class="selo-alerta" style="margin-left:8px">não é número inteiro</span>'; }
+    var dr = dataRetorno();
+    return dr ? '<span class="selo-derivado" style="margin-left:8px">≈ ' + fmtData(dr) + "</span>" : "";
+  }
+
   telas.racio = function () {
     return '<h2 class="painel__titulo">Raciocínio clínico</h2>' +
       '<p class="painel__nota">Síntese do caso, hipóteses e o que justifica a conduta. Texto livre.</p>' +
@@ -2367,18 +2698,15 @@ input.data-exame.herdada { color: var(--texto-fraco); border-style: dashed; }
     h += '<div class="secao" style="margin-top:16px"><div class="secao__titulo">Exames</div>' +
       grupoLinhas(linha("Solicito rotina de exames", "701", "solr", SIM_NAO)) + examesSolicitados() + "</div>";
 
-    var sem = parseInt(get("retorno"), 10);
-    var dataRet = null;
-    if (sem) { var d = new Date(); d.setDate(d.getDate() + sem * 7); dataRet = d.toISOString().slice(0, 10); }
+    var sem = inteiroDe(get("retorno"));
     h += '<div class="secao"><div class="secao__titulo">Retorno ' + cod("704") + "</div>" +
       '<div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">';
     [1, 2, 3, 4].forEach(function (s) {
       h += '<button type="button" class="atalho' + (sem === s ? " feito" : "") + '" data-ret="' + s + '">' + s + " sem</button>";
     });
-    h += '<input type="number" min="1" max="12" placeholder="outro" style="width:70px;padding:4px;border:1px solid #c7d0d9;border-radius:3px" data-ret-livre value="' + (sem && sem > 4 ? sem : "") + '">';
-    if (dataRet) {
-      h += '<span class="selo-derivado" style="margin-left:8px">≈ ' + fmtData(dataRet) + "</span>";
-    }
+    h += '<input type="number" min="1" max="12" placeholder="outro" style="width:70px;padding:4px;border:1px solid #c7d0d9;border-radius:3px" data-ret-livre value="' + esc(naoInteiro("retorno") ? get("retorno") : (sem && sem > 4 ? sem : "")) + '">';
+    // Atualizado no lugar quando a data da consulta muda (segunda revisao cega).
+    h += '<span data-derivado="retorno">' + htmlRetorno() + "</span>";
     h += "</div><small style=\"color:#93a2b1\">grava o intervalo prescrito e a data prevista</small></div>";
 
     // "Ultrassom agendado para" (703) saiu de Condutas a pedido dos medicos
@@ -2586,7 +2914,7 @@ input.data-exame.herdada { color: var(--texto-fraco); border-style: dashed; }
 
   /* ---- render ------------------------------------------------------------ */
   function preenchidos(bloco) {
-    var pref = { ident: ["cida", "zonr", "tele", "estc", "esco"], gesta: ["dum"],
+    var pref = { ident: ["cida", "zonr", "tele", "estc", "esco"], gesta: ["dum", "usg_data"],
       obst: null, antec: null, habit: null, exame: null, labor: null, vacin: null, condu: null };
     var n = 0, chaves = Object.keys(dados);
     if (bloco === "exame") { n = chaves.filter(function (k) { return /^(ex_|peso|estatura|psist|pdias|spo2|au|bcf|dorp|movf)/.test(k); }).length; return { n: n, t: 19 }; }
@@ -2597,7 +2925,7 @@ input.data-exame.herdada { color: var(--texto-fraco); border-style: dashed; }
        marca o bloco como resolvido; zero deixa sem marca, como qualquer bloco
        nao tocado -- e nunca como pendencia, porque nao ha quantidade devida. */
     if (bloco === "imagem") { return { n: exames.length, t: Math.max(1, exames.length) }; }
-    if (bloco === "glice") { n = chaves.filter(function (k) { return /^gl_/.test(k); }).length; return { n: n, t: 9 }; }
+    if (bloco === "glice") { n = chaves.filter(function (k) { return /^gl_/.test(k); }).length; return { n: n, t: 18 }; }
     if (bloco === "vacin") { n = chaves.filter(function (k) { return /^vac_/.test(k); }).length; return { n: n, t: 6 }; }
     if (bloco === "antec") { n = chaves.filter(function (k) { return /^(pes_|fam_|ist_|ulcg|ant_|ng|np|na)/.test(k); }).length; return { n: n, t: 32 }; }
     if (bloco === "habit") { n = chaves.filter(function (k) { return /^hab_/.test(k); }).length; return { n: n, t: 3 }; }
@@ -2653,10 +2981,11 @@ input.data-exame.herdada { color: var(--texto-fraco); border-style: dashed; }
       if (i.k === "plaq") { return isNaN(plaquetasMil().v); }
       return !get(i.k);
     }).length;
-    if (faltam === PIERS.length || blocoAtivo === "calc") { alvo.innerHTML = ""; return; }
-    alvo.innerHTML = '<span class="piers__rot">fullPIERS</span>' +
+    // trocaHtml: o rodape e alvo de clique logo depois do blur de uma data.
+    if (faltam === PIERS.length || blocoAtivo === "calc") { trocaHtml(alvo, ""); return; }
+    trocaHtml(alvo, '<span class="piers__rot">fullPIERS</span>' +
       '<button class="piers__item" data-ir-calc="1">' +
-      (faltam ? "faltam " + faltam + " insumos" : "insumos completos") + " — abrir</button>";
+      (faltam ? "faltam " + faltam + " insumos" : "insumos completos") + " — abrir</button>");
   }
 
   /* Ajusta a coluna de rotulos de cada grupo a largura do rotulo MAIS LONGO
@@ -2756,13 +3085,22 @@ input.data-exame.herdada { color: var(--texto-fraco); border-style: dashed; }
         '<fieldset class="painel__campos"' + trava + ">" +
         (telas[b.id] ? telas[b.id]() : "") + "</fieldset></section>";
     }).join("");
+    /* O cache de trocaHtml nasce com o no: sem isto, o primeiro blur depois
+       de um redesenho trocava o quadro recem-desenhado e matava o clique
+       (segunda revisao cega). */
+    [['[data-derivado="datacao"]', htmlDatacao], ['[data-derivado="retorno"]', htmlRetorno],
+     ['[data-aviso="data-lab"]', function () { return avisoDataPosterior(false); }],
+     ['[data-aviso="data-soro"]', function () { return avisoDataPosterior(true); }],
+     ['[data-aviso="plaq"]', avisoPlaquetas]].forEach(function (x) {
+      var no = painel.querySelector(x[0]);
+      if (no) { no.__html = x[1](); }
+    });
     desenharFaixa();
     desenharAcoes();
     ajustarRotulos();
     desenhaTrilho();
     desenhaPiers();
-    var ig = calcIG();
-    document.getElementById("topo-ig").textContent = get("ig_informada") || (ig ? ig.sem + "s " + ig.dias + "d" : "—");
+    document.getElementById("topo-ig").textContent = textoTopoIG();
     /* O cabecalho espelha o que foi digitado em Identificacao. Enquanto nao ha
        nome, mostra travessao em vez de um nome de exemplo: paciente errada no
        cabecalho e o comeco de atendimento gravado na pessoa errada. */
@@ -2809,17 +3147,28 @@ input.data-exame.herdada { color: var(--texto-fraco); border-style: dashed; }
 
     // Numero em texto de laudo usa virgula decimal; o dado gravado segue com ponto.
     function virg(v) { return String(v).replace(".", ","); }
+    /* CADA TOPICO NUMA LINHA (2a rodada, D-45). A secao com rotulo vira um
+       titulo terminado em ":" e um item por linha, com "- " na frente; sem
+       rotulo, um item por linha, sem marcador. Antes era uma linha de texto
+       corrido por secao ("Rotulo: a; b; c."), e o hemograma inteiro cabia
+       numa linha so na evolucao do AGHU.
+       As secoes devolvem LISTA de linhas, nunca texto com "\n" dentro: o
+       texto livre digitado pode ter quebra de linha, e partir a linha dele
+       aqui poria ponto final no meio do que a pessoa escreveu. */
+    function fecha(l) { return /[.!?:]$/.test(l) ? l : l + "."; }
     function bloco(titulo, linhas) {
-      var tem = linhas.filter(function (l) { return l; }).map(function (l) {
-        return /[.!?]$/.test(l) ? l : l + ".";
+      var tem = [];
+      linhas.forEach(function (l) {
+        if (!l || !l.length) { return; }
+        (Array.isArray(l) ? l : [l]).forEach(function (x) { if (x) { tem.push(fecha(x)); } });
       });
       if (tem.length) { blocos.push(titulo.toUpperCase() + "\n" + tem.join("\n")); }
     }
-    // Uma "secao" vira UMA linha de texto corrido: "Rotulo: a; b; c."
     function secao(rotulo, itens) {
       var tem = itens.filter(function (i) { return i; });
-      if (!tem.length) { return ""; }
-      return (rotulo ? rotulo + ": " : "") + tem.join("; ") + ".";
+      if (!tem.length) { return []; }
+      if (!rotulo) { return tem; }
+      return [rotulo + ":"].concat(tem.map(function (i) { return "- " + fecha(i); }));
     }
     function item(rotulo, chave, mapa) {
       var v = get(chave);
@@ -2860,11 +3209,12 @@ input.data-exame.herdada { color: var(--texto-fraco); border-style: dashed; }
         var s = itemDet(i.nome, i.chave, i.det, i.mapa || EXP_SIMNAO);
         if (s) { soltos.push(s); }
       });
-      var partes = soltos.length ? [soltos.join("; ")] : [];
+      // Cada positivo na sua linha; "Nega" e "Nao sabe", uma linha cada (D-45).
+      var partes = soltos.slice();
       Object.keys(negativos).forEach(function (v) {
         if (listas[v]) { partes.push(negativos[v] + ": " + listas[v].join(", ")); }
       });
-      return partes.length ? (rotulo ? rotulo + ": " : "") + partes.join(". ") + "." : "";
+      return secao(rotulo, partes);
     }
     function condicoesExp(prefixo) {
       return condicoesDoEixo(prefixo).map(function (c) {
@@ -2892,7 +3242,7 @@ input.data-exame.herdada { color: var(--texto-fraco); border-style: dashed; }
       listaCondicoes("Intercorrências em gestações anteriores", condicoesExp("ant_").concat([
         { nome: "Hemorragia pós-parto", chave: "ant_hpp" }]), NEGA),
       item("Outras observações das gestações anteriores", "out3"),
-      listaCondicoes("Dela", PESSOAIS.map(function (c) {
+      listaCondicoes("Pessoais", PESSOAIS.map(function (c) {
         return { nome: c.nome, chave: "pes_" + c.id, det: c.det ? "det_" + c.id : null };
       }), NEGA),
       listaCondicoes("IST", [
@@ -2900,8 +3250,8 @@ input.data-exame.herdada { color: var(--texto-fraco); border-style: dashed; }
         { nome: "Verruga genital", chave: "ist_verg" },
         { nome: "Úlcera genital", chave: "ulcg" },
         { nome: "Outra IST diagnosticada", chave: "ist_mae", det: "ist_outras" }], NEGA),
-      item("Outras observações sobre ela", "outr"),
-      listaCondicoes("Da família", FAMILIARES.map(function (c) {
+      item("Outras observações pessoais", "outr"),
+      listaCondicoes("Familiares", FAMILIARES.map(function (c) {
         return { nome: c.nome, chave: "fam_" + c.id };
       }), NEGA),
       item("Outras observações familiares", "out2")]);
@@ -2913,15 +3263,34 @@ input.data-exame.herdada { color: var(--texto-fraco); border-style: dashed; }
       }), { nunca: "Nunca" }),
       item("Outras observações sobre hábitos", "hab_obs")]);
 
-    var gesta = [];
+    /* Datacao (D-46): a DUM, o ultrassom de datacao, e a IG que vale. A DUM
+       incerta sai marcada e sem DPP; com as duas datacoes e sem escolha, as
+       duas IG saem, sem nenhuma virar "a" IG. */
+    var gesta = [], ga = igAdotada(), incerta = !!get("dum_incerta");
     if (get("dum")) {
-      gesta.push("DUM: " + fmtData(get("dum")));
-      var dpp = calcDPP();
-      if (dpp) { gesta.push("DPP (por DUM): " + fmtData(dpp)); }
+      var dumFora = incerta ? null : lerIGDum().fora;
+      gesta.push("DUM: " + fmtData(get("dum")) + (incerta ? " (incerta, fora do cálculo)"
+        : dumFora ? " (fora do cálculo: " + dumFora + ")" : ""));
+      if (!incerta && calcDPP()) { gesta.push("DPP (por DUM): " + fmtData(calcDPP())); }
+    } else if (incerta) { gesta.push("DUM incerta"); }
+    // Tudo o que foi digitado do ultrassom sai, inclusive incompleto -- o
+    // popup diz que esta no texto (revisao cega de codigo) --, marcado quando
+    // nao entra no calculo.
+    var us = lerIGUsg(), usP = [];
+    if (get("usg_data")) { usP.push(fmtData(get("usg_data"))); }
+    if (get("usg_ig_sem")) {
+      usP.push("IG no exame " + virg(get("usg_ig_sem")) + "s" + (get("usg_ig_dias") ? " " + virg(get("usg_ig_dias")) + "d" : ""));
+    } else if (get("usg_ig_dias")) { usP.push("IG no exame com " + virg(get("usg_ig_dias")) + " dia(s), sem as semanas"); }
+    if (usP.length) {
+      gesta.push("Ultrassom de datação: " + usP.join(", ") + (us.falta || us.fora ? " (fora do cálculo)" : ""));
     }
-    var igInf = get("ig_informada"), igC = calcIG();
-    if (igInf) { gesta.push("IG: " + igInf + " (informada)"); }
-    else if (igC) { gesta.push("IG: " + igC.sem + "s " + igC.dias + "d (por DUM)"); }
+    if (us.dpp) { gesta.push("DPP (por ultrassom): " + fmtData(us.dpp)); }
+    if (ga.ig) { gesta.push("IG: " + fmtIG(ga.ig) + (ga.origem === "usg" ? " (por ultrassom)" : " (por DUM)")); }
+    else if (ga.pendente) {
+      gesta.push("IG pela DUM: " + fmtIG(ga.dum));
+      gesta.push("IG pelo ultrassom: " + fmtIG(ga.usg));
+    }
+    if (ga.ambas) { gesta.push("Diferença entre DUM e ultrassom: " + Math.abs(ga.usg.total - ga.dum.total) + " dia(s)"); }
     gesta.push(item("Gestação múltipla", "gest_multipla", EXP_SIMNAO));
     bloco("Gestação atual", [
       secao(null, gesta),
@@ -3022,13 +3391,35 @@ input.data-exame.herdada { color: var(--texto-fraco); border-style: dashed; }
         item("EAS", "eas", { normal: "normal", alterado: "ALTERADO" }),
         itemDet("Urocultura", "uroc", "uroq", { normal: "normal", alterado: "ALTERADO" })])]);
 
-    var glice = [], somaT = 0, somaA = 0, temSoma = false;
+    var glice = [], somaT = 0, somaA = 0, temSoma = false, nMomentos = 0;
+    // Data do controle e tempo pos-prandial (D-46), cada um na sua linha.
+    if (get("gl_data")) { glice.push("Data do controle: " + fmtData(get("gl_data"))); }
+    if (get("gl_pp")) {
+      glice.push("Medidas pós-prandiais: " + (get("gl_pp") === "uma_hora" ? "1 h" : "2 h") + " após a refeição");
+    }
     GLICEMIA.forEach(function (g) {
       var t = get("gl_" + g.id + "_t"), a = get("gl_" + g.id + "_a");
-      if (!t && !a) { return; }
-      var s = g.nome + " (" + g.faixa + "): ";
-      var tN = parseInt(t, 10), aN = parseInt(a, 10);
-      if (!isNaN(tN) && !isNaN(aN) && aN > tN) {
+      var amp = amplitudeGl(g.id), temMm = !isNaN(amp.mi) || !isNaN(amp.ma);
+      if (!t && !a && !temMm) { return; }
+      nMomentos++;
+      // Menor, maior e amplitude (D-46): so o que foi digitado aparece.
+      var mm = [];
+      if (!isNaN(amp.mi)) { mm.push("menor " + virg(amp.mi) + " mg/dL"); }
+      if (!isNaN(amp.ma)) { mm.push("maior " + virg(amp.ma) + " mg/dL"); }
+      if (amp.v !== null) { mm.push("amplitude " + virg(amp.v) + " mg/dL"); }
+      if (amp.erro) { mm.push("MENOR > MAIOR — conferir"); }
+      var mmTxt = mm.join(", ");
+      if (!t && !a) { glice.push(g.nome + ": " + mmTxt); return; }
+      // A faixa saiu do rotulo (2a rodada, D-45): a meta muda com o tempo
+      // pos-prandial, e a tela nao escreve meta nenhuma (D-25).
+      var s = g.nome + ": ";
+      var tN = inteiroDe(t), aN = inteiroDe(a);
+      if ((t && isNaN(tN)) || (a && isNaN(aN))) {
+        // O que foi digitado sai como esta, marcado; sem proporcao de um
+        // numero que nao foi gravado.
+        s += [t ? "total " + virg(t) : "", a ? "alteradas " + virg(a) : ""].filter(Boolean).join(", ") +
+          " (não é número inteiro — conferir)";
+      } else if (!isNaN(tN) && !isNaN(aN) && aN > tN) {
         s += tN + " medidas, " + aN + " alteradas (ALTERADAS > TOTAL — conferir)";
       } else if (!isNaN(tN) && !isNaN(aN)) {
         s += tN + " medidas, " + aN + " alteradas";
@@ -3036,16 +3427,16 @@ input.data-exame.herdada { color: var(--texto-fraco); border-style: dashed; }
           s += " (" + Math.round(aN / tN * 100) + "%)";
           somaT += tN; somaA += aN; temSoma = true;
         }
-      } else if (!isNaN(tN)) { s += tN + " medidas, alteradas não informadas"; }
-      else { s += aN + " alteradas, total não informado"; }
-      glice.push(s);
+      // So o que foi preenchido aparece (D-45): sem "nao informadas".
+      } else if (!isNaN(tN)) { s += tN + " medidas"; }
+      else { s += aN + " alteradas"; }
+      glice.push(s + (mmTxt ? "; " + mmTxt : ""));
     });
-    if (temSoma && glice.length > 1) {
+    if (temSoma && nMomentos > 1) {
       glice.push("No período: " + somaT + " medidas, " + somaA + " alteradas (" +
         Math.round(somaA / somaT * 100) + "%)");
     }
-    bloco("Controle glicêmico", [secao(null, glice),
-      item("Tempo entre a refeição e as medidas pós-prandiais", "gl_tempo")]);
+    bloco("Controle glicêmico", [secao(null, glice)]);
 
     bloco("Vacinas", [
       secao(null, VACINAS.map(function (v) {
@@ -3064,55 +3455,43 @@ input.data-exame.herdada { color: var(--texto-fraco); border-style: dashed; }
       })),
       item("Outras vacinas", "out5")]);
 
-    // fullPIERS: so entra se ao menos um insumo foi tocado — e, calculado, leva
-    // junto as marcas obrigatorias (SpO2 assumida, conversao da creatinina).
+    // fullPIERS: so entra com numero -- e leva junto as marcas obrigatorias
+    // (SpO2 assumida, conversao da creatinina, data dos exames, D-27).
     var z = insumosPiers();
     var calcLinhas = [];
-    var algumInsumo = z.igSem !== null || get("dorp") || get("ex_eupne") ||
-      get("spo2") || get("plaq") || get("creat") || get("tgo");
-    if (algumInsumo) {
-      if (z.pode) {
-        var pct = (z.prob * 100).toFixed(z.prob < 0.1 ? 1 : 0).replace(".", ",");
-        var notas = [];
-        if (z.spo2Imputada) { notas.push("SpO₂ assumida em 97%, não medida"); }
-        if (z.crUnid === "mgdl") {
-          notas.push("creatinina convertida de mg/dL para µmol/L (×88,4)");
-        }
-        /* O asterisco do cartao tem de chegar no prontuario: o numero colado la
-           nao sai da equacao literal do artigo, e quem ler depois precisa saber
-           contra o que ele bate. Nota fixa, nao condicional — vale sempre que
-           houver numero (D-27). */
-        // Data dos exames do escore (D-37): o numero colado no AGHU diz de quando.
-        var dP = get("dt_lab"), dC = get("dt_creat") || dP, dT = get("dt_tgo") || dP;
-        if (dP && dP === dC && dP === dT) { notas.push("exames de " + fmtData(dP)); }
-        else if (dP || dC || dT) {
-          var nd = function (d) { return d ? fmtData(d) : "data não informada"; };
-          notas.push("plaquetas de " + nd(dP) + ", creatinina de " + nd(dC) + ", TGO de " + nd(dT));
-        } else { notas.push("data de coleta dos exames não informada"); }
-        notas.push("idade gestacional alinhada à calculadora oficial do PRE-EMPT/UBC, " +
-          "uma semana a mais que a equação publicada no Lancet");
-        calcLinhas.push("fullPIERS: " + pct + "% de probabilidade de desfecho materno adverso em 48 h (" +
-          faixaPiers(z.prob).rot.toLowerCase() + ")" +
-          (notas.length ? " — " + notas.join("; ") : ""));
-      } else {
-        var falta = [];
-        if (z.igSem === null) {
-          falta.push(z.igForaFaixa ? "idade gestacional (fora da faixa)"
-            : z.igIlegivel ? "idade gestacional (não reconhecida)" : "idade gestacional");
-        }
-        if (z.dorDisp === null) { falta.push("dor torácica e/ou dispneia"); }
-        if (z.crUmol === null) {
-          falta.push(isNaN(z.crBruto) ? "creatinina" : "unidade da creatinina");
-        }
-        if (isNaN(z.plt)) { falta.push(z.pltFora ? "plaquetas (fora da faixa)" : "plaquetas"); }
-        if (isNaN(z.ast)) { falta.push("TGO"); }
-        calcLinhas.push("fullPIERS: sem cálculo — falta " + falta.join(", ") + ".");
+    /* Calculadora SEM RESULTADO nao entra no texto (2a rodada, D-45): a linha
+       "sem calculo -- falta X, Y, Z" listava campos vazios na evolucao do
+       AGHU. O que falta continua no cartao da tela; o rodape do texto diz
+       que calculadora sem dados suficientes nao aparece. */
+    if (z.pode) {
+      var pct = (z.prob * 100).toFixed(z.prob < 0.1 ? 1 : 0).replace(".", ",");
+      var notas = [];
+      if (z.spo2Imputada) { notas.push("SpO₂ assumida em 97%, não medida"); }
+      if (z.crUnid === "mgdl") {
+        notas.push("creatinina convertida de mg/dL para µmol/L (×88,4)");
       }
+      /* O asterisco do cartao tem de chegar no prontuario: o numero colado la
+         nao sai da equacao literal do artigo, e quem ler depois precisa saber
+         contra o que ele bate. Nota fixa, nao condicional — vale sempre que
+         houver numero (D-27). */
+      // Data dos exames do escore (D-37): o numero colado no AGHU diz de quando.
+      var dP = get("dt_lab"), dC = get("dt_creat") || dP, dT = get("dt_tgo") || dP;
+      if (dP && dP === dC && dP === dT) { notas.push("exames de " + fmtData(dP)); }
+      else if (dP || dC || dT) {
+        var nd = function (d) { return d ? fmtData(d) : "data não informada"; };
+        notas.push("plaquetas de " + nd(dP) + ", creatinina de " + nd(dC) + ", TGO de " + nd(dT));
+      } else { notas.push("data de coleta dos exames não informada"); }
+      notas.push("idade gestacional alinhada à calculadora oficial do PRE-EMPT/UBC, " +
+        "uma semana a mais que a equação publicada no Lancet");
+      calcLinhas.push("fullPIERS: " + pct + "% de probabilidade de desfecho materno adverso em 48 h (" +
+        faixaPiers(z.prob).rot.toLowerCase() + ")" +
+        (notas.length ? " — " + notas.join("; ") : ""));
     }
-    /* HPP (D-39): vai para o texto desde 2026-10-14, a pedido. So entra se ao
-       menos um insumo foi tocado, como o fullPIERS; sem classificacao segura,
-       diz o que falta em vez de um risco. Na primigesta, os fatores de
-       gestacao anterior nao aparecem: nao se aplicam. */
+    /* HPP (D-39): vai para o texto desde 2026-10-14, a pedido. Desde a 2a
+       rodada (D-45), so com classificacao: "sem classificacao -- falta X" e a
+       cauda "ainda sem resposta" do risco alto listavam campos vazios. Na
+       primigesta, os fatores de gestacao anterior nao aparecem: nao se
+       aplicam. */
     var CHAVES_HPP = ["gest_ant", "atu_pprev", "atu_acret", "pes_coagul", "pes_anticoag", "plaq",
       "np", "ncesa", "gest_multipla", "ant_hpp", "peso", "estatura",
       "atu_hgest", "atu_pree", "atu_ecla", "atu_hellp"];
@@ -3137,70 +3516,99 @@ input.data-exame.herdada { color: var(--texto-fraco); border-style: dashed; }
           porque.push("pré-eclâmpsia, eclâmpsia, HELLP ou hipertensão gestacional presente " +
             "(moderado se leve, alto se grave)");
         }
-        lh = "HPP: risco alto" + fonteHpp + " — " + porque.join("; ") +
-          (hx.faltando.length ? "; ainda sem resposta, sem mudar a classificação: " +
-            nomesHpp(hx.faltando) : "");
+        lh = "HPP: risco alto" + fonteHpp + " — " + porque.join("; ");
       } else if (hx.tier === null) {
-        var partes = [];
-        if (hx.faltando.length) { partes.push("falta " + nomesHpp(hx.faltando)); }
-        if (hx.hipertensivo) {
-          partes.push("pré-eclâmpsia, eclâmpsia, HELLP ou hipertensão gestacional presente: moderado " +
-            "se leve, alto se grave, e a gravidade não é avaliada");
-        }
-        var outrosMedios = hx.medioAtivo.filter(function (f) { return !f.gravidadeAberta; });
-        if (outrosMedios.length) { partes.push("fator moderado presente: " + nomesHpp(outrosMedios)); }
-        lh = "HPP: sem classificação" + fonteHpp + " — " + partes.join("; ");
+        lh = "";
       } else if (hx.tier === "medio") {
         lh = "HPP: risco moderado" + fonteHpp + " — fator moderado: " + nomesHpp(hx.medioAtivo);
       } else {
         lh = "HPP: risco baixo" + fonteHpp + " — nenhum dos fatores avaliados";
       }
-      calcLinhas.push(lh);
+      if (lh) { calcLinhas.push(lh); }
     }
     bloco("Calculadoras", calcLinhas);
 
-    /* EXAMES DE IMAGEM (D-34): um paragrafo por exame, em ordem de data — a
-       mesma ordem da tela. Sai inteiro no texto mesmo quando a coluna existe,
-       porque o prontuario oficial ainda e a evolucao do AGHU, e e la que a
-       serie precisa ser lida por quem nao abre esta tela. */
+    /* EXAMES DE IMAGEM (D-34): um exame por titulo, em ordem de data -- a
+       mesma ordem da tela --, e um atributo por linha (2a rodada, D-45). Sai
+       inteiro no texto mesmo quando a coluna existe, porque o prontuario
+       oficial ainda e a evolucao do AGHU, e e la que a serie precisa ser lida
+       por quem nao abre esta tela. So o que foi preenchido aparece: sem "data
+       nao informada" nem "exame nao especificado" no titulo. */
     if (examesPreenchidos().length) {
-      var linhasImg = indicesPorData().filter(function (i) {
+      var linhasImg = [];
+      indicesPorData().filter(function (i) {
         return !exameVazio(exames[i]);
-      }).map(function (i) {
+      }).forEach(function (i) {
         var e = exames[i], obst = ehObstetrico(e);
-        var cab = (e.data_exame ? fmtData(e.data_exame) : "data não informada") + " — " +
-          (rotuloDe(MODALIDADES, e.modalidade) || "exame não especificado") +
+        var nomeEx = (rotuloDe(MODALIDADES, e.modalidade) || "Exame de imagem") +
           (e.modalidade === "outro" && e.modalidade_outro ? " (" + e.modalidade_outro + ")" : "");
+        var cab = (e.data_exame ? fmtData(e.data_exame) + " — " : "") + nomeEx;
         var det = [];
-        if (e.indicacao) { det.push("indicação: " + e.indicacao); }
-        if (e.servico) { det.push("em " + e.servico); }
-        if (obst) {
-          if (e.tipo) { det.push(rotuloDe(FINALIDADES_USG, e.tipo)); }
-          if (e.ig_semanas !== undefined && e.ig_semanas !== "") { det.push("IG pelo exame " + resumoIG(e)); }
+        function minus(lista, v) { return rotuloDe(lista, v).toLowerCase(); }
+        // Onde foi feito (D-46): MEJC, outro servico, e o nome quando houver.
+        // MEJC com outro servico digitado sai com os dois -- a contradicao
+        // fica a vista (D-16).
+        if (e.local_realizacao === "mejc") {
+          det.push("Onde foi feito: MEJC" + (e.servico ? " (há outro serviço digitado: " + e.servico + ")" : ""));
+        } else if (e.local_realizacao === "outro_servico") {
+          det.push("Onde foi feito: outro serviço" + (e.servico ? " — " + e.servico : ""));
+        } else if (e.servico) { det.push("Onde foi feito: " + e.servico); }
+        /* Campo obstetrico orfao (exame trocado para nao obstetrico) sai
+           tambem, marcado: o popup diz que esta no texto, e esconder seria
+           o contrario da D-16 (revisao cega de codigo). */
+        var orfaoObst = !obst && temObstetricoPreenchido(e);
+        if (orfaoObst) {
+          det.push("Campos obstétricos preenchidos com o exame marcado como " +
+            (rotuloDe(MODALIDADES, e.modalidade) || "sem tipo").toLowerCase());
+        }
+        if (obst || orfaoObst) {
+          if (e.tipo) { det.push("Finalidade: " + minus(FINALIDADES_USG, e.tipo)); }
+          if (e.resultado_geral) { det.push("Resultado geral: " + minus(NORMAL_ALTERADO, e.resultado_geral)); }
+          if (e.ig_semanas !== undefined && e.ig_semanas !== "") { det.push("IG pelo exame: " + resumoIG(e)); }
           if (e.peso_fetal_estimado_g || e.peso_fetal_percentil) {
-            det.push("peso fetal estimado " + resumoPeso(e));
+            det.push("Peso fetal estimado: " + resumoPeso(e));
           }
-          if (e.apresentacao) { det.push("apresentação " + rotuloDe(APRESENTACOES, e.apresentacao).toLowerCase()); }
-          if (e.liquido_amniotico) {
-            det.push("líquido amniótico " + rotuloDe(NORMAL_ALTERADO, e.liquido_amniotico).toLowerCase() +
-              (e.liquido_amniotico_medida_cm ? " (" + virg(e.liquido_amniotico_medida_cm) + " cm)" : ""));
+          if (e.apresentacao) { det.push("Apresentação: " + minus(APRESENTACOES, e.apresentacao)); }
+          // ILA e maior bolsao separados (D-46); o numero antigo "ILA ou maior
+          // bolsao" so existe em exame registrado antes da mudanca.
+          var liq = [];
+          if (e.ila_cm) { liq.push("ILA " + virg(e.ila_cm) + " cm"); }
+          if (e.maior_bolsao_cm) { liq.push("maior bolsão " + virg(e.maior_bolsao_cm) + " cm"); }
+          if (e.liquido_amniotico_medida_cm) { liq.push("maior bolsão ou ILA " + virg(e.liquido_amniotico_medida_cm) + " cm"); }
+          if (e.liquido_amniotico || liq.length) {
+            det.push("Líquido amniótico: " +
+              (e.liquido_amniotico ? minus(NORMAL_ALTERADO, e.liquido_amniotico) : "medido") +
+              (liq.length ? " (" + liq.join(", ") + ")" : ""));
           }
-          if (e.placenta) {
-            det.push("placenta " + rotuloDe(PLACENTAS, e.placenta).toLowerCase() +
-              (e.placenta_observacao ? " — " + e.placenta_observacao : ""));
+          var plac = [];
+          if (e.placenta_localizacao) { plac.push(minus(LOCALIZACOES_PLACENTA, e.placenta_localizacao)); }
+          if (e.placenta) { plac.push(minus(PLACENTAS, e.placenta)); }
+          // "grau II", nao "grau ii": o numero romano fica em maiuscula.
+          if (e.placenta_grau) { plac.push(rotuloDe(GRAUS_PLACENTA, e.placenta_grau).replace("Grau", "grau")); }
+          if (plac.length || e.placenta_observacao) {
+            det.push("Placenta: " + plac.join(", ") +
+              (plac.length && e.placenta_observacao ? " — " : "") + (e.placenta_observacao || ""));
           }
           if (e.colo_uterino || e.colo_uterino_medida_mm) {
-            det.push("colo " + (e.colo_uterino ? rotuloDe(NORMAL_ALTERADO, e.colo_uterino).toLowerCase() : "medido") +
+            det.push("Colo: " + (e.colo_uterino ? minus(ACHADO_NA, e.colo_uterino) : "medido") +
               (e.colo_uterino_medida_mm ? " (" + virg(e.colo_uterino_medida_mm) + " mm)" : ""));
           }
+          // Marcadores de 1o trimestre (D-46), um por linha.
+          if (e.translucencia_nucal || e.translucencia_nucal_mm) {
+            det.push("Translucência nucal: " +
+              (e.translucencia_nucal ? minus(ACHADO_NA_F, e.translucencia_nucal) : "medida") +
+              (e.translucencia_nucal_mm ? " (" + virg(e.translucencia_nucal_mm) + " mm)" : ""));
+          }
+          if (e.osso_nasal) { det.push("Osso nasal: " + minus(ACHADO_NA, e.osso_nasal)); }
+          if (e.ducto_venoso) { det.push("Ducto venoso: " + minus(ACHADO_NA, e.ducto_venoso)); }
           DOPPLERS.forEach(function (d) {
-            if (e[d.c]) { det.push("Doppler de " + d.r + " " + rotuloDe(NORMAL_ALTERADO, e[d.c]).toLowerCase()); }
+            if (e[d.c]) { det.push("Doppler de " + d.r + ": " + minus(NORMAL_ALTERADO, e[d.c])); }
           });
-          if (e.doppler_observacao) { det.push("Doppler: " + e.doppler_observacao); }
+          if (e.doppler_observacao) { det.push("Doppler, índices e observação: " + e.doppler_observacao); }
         }
-        if (e.achados_principais) { det.push("achados: " + e.achados_principais); }
-        if (e.conclusao) { det.push("conclusão: " + e.conclusao); }
-        return cab + (det.length ? ". " + det.join("; ") : "") + ".";
+        if (e.achados_principais) { det.push("Achados: " + e.achados_principais); }
+        if (e.conclusao) { det.push("Conclusão: " + e.conclusao); }
+        linhasImg = linhasImg.concat(det.length ? secao(cab, det) : [fecha(cab)]);
       });
       blocos.push("EXAMES DE IMAGEM\n" + linhasImg.join("\n"));
     }
@@ -3226,13 +3634,15 @@ input.data-exame.herdada { color: var(--texto-fraco); border-style: dashed; }
           return "Solicito rotina de exames: " + (get("solr") ? EXP_SIMNAO[get("solr")] : "sem resposta") +
             ", mas há exames solicitados preenchidos: " + partes.join("; ");
         }
-        return "Exames solicitados: " + partes.join("; ");
+        // Um por linha (D-45).
+        return secao("Exames solicitados", partes.map(function (x) { return x.charAt(0).toUpperCase() + x.slice(1); }));
       })(),
       (function () {
-        var sem = parseInt(get("retorno"), 10);
-        if (!sem) { return ""; }
-        var d = new Date(); d.setDate(d.getDate() + sem * 7);
-        return "Retorno em " + sem + " semana(s) (≈ " + fmtData(d.toISOString().slice(0, 10)) + ")";
+        if (naoInteiro("retorno")) { return "Retorno: " + virg(get("retorno")) + " semana(s) (não é número inteiro — conferir)"; }
+        var sem = inteiroDe(get("retorno")), dr = dataRetorno();
+        if (!dr) { return ""; }
+        // Da data da consulta, nao do relogio, como a IG (D-45).
+        return "Retorno em " + sem + " semana(s) (≈ " + fmtData(dr) + ")";
       })(),
       item("Outras observações", "outo")]);
 
@@ -3259,7 +3669,7 @@ input.data-exame.herdada { color: var(--texto-fraco); border-style: dashed; }
     var rodape = "\n\nExportado do AGMEJC (protótipo) em " + carimbo + " · " +
       Object.keys(dados).length + " campo(s) preenchido(s)" +
       (nImg ? " e " + nImg + " exame(s) de imagem" : "") +
-      ". Campo não citado = não preenchido.";
+      ". Campo não citado = não preenchido; calculadora sem dados suficientes não aparece.";
     /* Chave de continuidade (docs/percurso-paciente.md, secao 4): e daqui que
        o proximo atendimento -- retorno, anestesiologia, pediatria -- copia a
        gestacao e o protocolo anterior. So existe depois de gravar, e a
@@ -3420,7 +3830,20 @@ input.data-exame.herdada { color: var(--texto-fraco); border-style: dashed; }
     "gl_pcaf_t": [["glic_pos_cafe_total","integer"]],
     "gl_pjan_a": [["glic_pos_jantar_alteradas","integer"]],
     "gl_pjan_t": [["glic_pos_jantar_total","integer"]],
-    "gl_tempo": [["glic_tempo_pos_prandial","text"]], "glic": [["glicose","numeric"]],
+    "glic": [["glicose","numeric"]],
+    /* 2a rodada (D-46): datacao pelo ultrassom, DUM incerta, e o controle
+       glicemico com data, 1 h / 2 h, menor e maior. gl_tempo (texto livre)
+       saiu da tela; a coluna glic_tempo_pos_prandial fica no banco. */
+    "dum_incerta": [["dum_incerta","boolean"]],
+    "usg_data": [["usg_datacao_data","date"]],
+    "usg_ig_sem": [["usg_datacao_ig_semanas","integer"]],
+    "usg_ig_dias": [["usg_datacao_ig_dias","integer"]],
+    "gl_data": [["glic_data","date"]],
+    "gl_pp": [["glic_pos_prandial","tempo_pos_prandial"]],
+    "gl_jeju_min": [["glic_jejum_menor","numeric"]], "gl_jeju_max": [["glic_jejum_maior","numeric"]],
+    "gl_pcaf_min": [["glic_pos_cafe_menor","numeric"]], "gl_pcaf_max": [["glic_pos_cafe_maior","numeric"]],
+    "gl_palm_min": [["glic_pos_almoco_menor","numeric"]], "gl_palm_max": [["glic_pos_almoco_maior","numeric"]],
+    "gl_pjan_min": [["glic_pos_jantar_menor","numeric"]], "gl_pjan_max": [["glic_pos_jantar_maior","numeric"]],
     "hab_alco": [["alcool","uso_substancia"]], "hab_drog": [["drogas","uso_substancia"]],
     "hab_fumo": [["fumo","uso_substancia"]], "hab_obs": [["habitos_observacoes","text"]],
     "hb": [["hemoglobina","numeric"]], "ist_herg": [["ist_herpes_genital","estado_clinico"]],
@@ -3507,9 +3930,19 @@ input.data-exame.herdada { color: var(--texto-fraco); border-style: dashed; }
     "doppler_uterinas": [["doppler_uterinas","achado_exame"]],
     "ig_dias": [["ig_dias","integer"]],
     "ig_semanas": [["ig_semanas","integer"]],
-    "indicacao": [["indicacao","text"]],
     "liquido_amniotico": [["liquido_amniotico","achado_exame"]],
-    "liquido_amniotico_medida_cm": [["liquido_amniotico_medida_cm","numeric"]],
+    /* 2a rodada (D-46). "liquido_amniotico_medida_cm" (maior bolsao OU ILA)
+       saiu da tela; viraram dois campos. */
+    "local_realizacao": [["local_realizacao","local_exame"]],
+    "resultado_geral": [["resultado_geral","achado_exame"]],
+    "ila_cm": [["ila_cm","numeric"]],
+    "maior_bolsao_cm": [["maior_bolsao_cm","numeric"]],
+    "placenta_localizacao": [["placenta_localizacao","localizacao_placenta"]],
+    "placenta_grau": [["placenta_grau","grau_placenta"]],
+    "translucencia_nucal": [["translucencia_nucal","achado_exame"]],
+    "translucencia_nucal_mm": [["translucencia_nucal_mm","numeric"]],
+    "osso_nasal": [["osso_nasal","achado_exame"]],
+    "ducto_venoso": [["ducto_venoso","achado_exame"]],
     "modalidade": [["modalidade","modalidade_imagem"]],
     "modalidade_outro": [["modalidade_outro","text"]],
     "peso_fetal_estimado_g": [["peso_fetal_estimado_g","numeric"]],
@@ -3543,7 +3976,12 @@ input.data-exame.herdada { color: var(--texto-fraco); border-style: dashed; }
     "status_vacina": ["nao_vacinada","vacinada","sem_data","nao_informado"],
     "tipo_ultrassom": ["datacao","morfologico_1tri","morfologico_2tri","obstetrico_doppler","perfil_biofisico","outro"],
     "unidade_creatinina": ["mg_dl","umol_l"], "uso_substancia": ["nunca","parou","atual"],
-    "zona_residencia": ["urbana","rural"]
+    "zona_residencia": ["urbana","rural"],
+    // 2a rodada (D-46).
+    "tempo_pos_prandial": ["uma_hora","duas_horas"],
+    "local_exame": ["mejc","outro_servico"],
+    "localizacao_placenta": ["anterior","posterior","fundica","lateral_direita","lateral_esquerda"],
+    "grau_placenta": ["grau_0","grau_1","grau_2","grau_3"]
   };
 
   /* posicao_placenta e tipo_ultrassom (D-34, pnar_ultrassom) precisam estar
@@ -3552,7 +3990,8 @@ input.data-exame.herdada { color: var(--texto-fraco); border-style: dashed; }
      nao so os referenciados por um campo com prototipo. */
 
   // Estado de interface que nao e dado clinico e por isso nao tem coluna.
-  var NAO_E_DADO = ["forcar_obst", "ig_informada"];
+  // ig_adotada (D-46) e a escolha da datacao: grava-se como ig_origem.
+  var NAO_E_DADO = ["forcar_obst", "ig_adotada"];
   /* dt_* sao as datas de coleta digitadas (D-43): nao sao coluna, sao insumo
      de datasColeta(), que calcula a data efetiva de cada exame na gravacao. */
   function naoEDado(k) { return NAO_E_DADO.indexOf(k) >= 0 || /^dt_/.test(k); }
@@ -3686,9 +4125,11 @@ input.data-exame.herdada { color: var(--texto-fraco); border-style: dashed; }
       }
       return { v: d };
     }
+    // Inteiro de verdade (revisao cega de codigo): "2.5" virava 2 calado.
     if (tipo === "integer") {
-      var n = parseInt(String(v).replace(",", "."), 10);
-      return isNaN(n) ? { erro: "\u201c" + v + "\u201d nao e inteiro" } : { v: n };
+      var nInt = inteiroDe(v);
+      return !isNaN(nInt) ? { v: nInt }
+        : { erro: "\u201c" + v + "\u201d n\u00e3o \u00e9 n\u00famero inteiro" };
     }
     if (tipo === "numeric") {
       var f = parseFloat(String(v).replace(",", "."));
@@ -3707,7 +4148,21 @@ input.data-exame.herdada { color: var(--texto-fraco); border-style: dashed; }
      VAZIA desde 2026-10-15: a 014 (raciocinio_clinico) e a 015 (as 33 colunas
      da 1a rodada de feedback, D-43) foram aplicadas no painel e conferidas
      pelos dois scripts contra o banco real. A trava fica para a proxima. */
+  /* VAZIA desde 2026-11-28: as 14 colunas da D-46 na consulta (migracao
+     016) foram aplicadas no painel e conferidas pelos dois scripts contra o
+     banco real (conferir_supabase: 245/245; conferir_banco: 748 perguntas,
+     nenhuma divergencia). A trava fica para a proxima, como em 2026-10-15. */
   var AGUARDA_MIGRACAO = {};
+  /* A mesma trava para pnar_exame_imagem (D-46), criada na 2a rodada: a
+     tabela nunca tinha ganhado coluna depois de criada, e mandar uma coluna
+     que o banco nao tem derruba o LOTE INTEIRO de exames com PGRST204. Em
+     tabela propria porque o nome de coluna e unico por tabela, nao no
+     projeto. VAZIA desde 2026-11-28 (as 10 colunas da 016, conferidas: 38/38).
+     A logica que segura o PAR junto -- a DUM com "DUM incerta", o servico
+     com o local, as alteradas pos-prandiais com o 1 h/2 h, o exame que so
+     teria exame e finalidade -- continua no codigo e so age com a trava
+     cheia. */
+  var AGUARDA_MIGRACAO_IMAGEM = {};
   /* VALOR que o contrato ja tem e o banco ainda nao (ENUM sem o valor): a
      trava por coluna nao pega, e o Postgres recusaria a linha INTEIRA com
      22P02 -- a classe do acidente das sorologias (D-40). O campo fica de fora
@@ -3721,9 +4176,34 @@ input.data-exame.herdada { color: var(--texto-fraco); border-style: dashed; }
     solr_lab: "exames laboratoriais solicitados", solq_lab: "quais exames laboratoriais",
     solr_img: "exames de imagem solicitados", solq_img: "quais exames de imagem",
     vacd_dt_1: "dT 1ª dose", vacd_dt_2: "dT 2ª dose",
-    vacd_vhepb_1: "hepatite B 1ª dose", vacd_vhepb_2: "hepatite B 2ª dose", vacd_vhepb_3: "hepatite B 3ª dose"
+    vacd_vhepb_1: "hepatite B 1ª dose", vacd_vhepb_2: "hepatite B 2ª dose", vacd_vhepb_3: "hepatite B 3ª dose",
+    // Inteiros (segunda revisao cega): o popup diz o nome, nao a chave.
+    ng: "nº de gestações anteriores", np: "nº de partos", na: "nº de abortos",
+    ncesa: "nº de cesáreas anteriores", ano_ult_parto: "ano do último parto", retorno: "retorno (semanas)",
+    ig_semanas: "IG pelo exame (semanas)", ig_dias: "IG pelo exame (dias)",
+    // 2a rodada (D-46).
+    dum_incerta: "DUM incerta", usg_data: "data do ultrassom de datação",
+    usg_ig_sem: "IG no ultrassom (semanas)", usg_ig_dias: "IG no ultrassom (dias)",
+    gl_data: "data do controle glicêmico", gl_pp: "pós-prandial de 1 h ou 2 h",
+    gl_jeju_min: "jejum — menor glicemia", gl_jeju_max: "jejum — maior glicemia",
+    gl_pcaf_min: "pós café — menor glicemia", gl_pcaf_max: "pós café — maior glicemia",
+    gl_palm_min: "pós almoço — menor glicemia", gl_palm_max: "pós almoço — maior glicemia",
+    gl_pjan_min: "pós jantar — menor glicemia", gl_pjan_max: "pós jantar — maior glicemia",
+    local_realizacao: "onde foi feito (MEJC ou outro serviço)", resultado_geral: "resultado geral do ultrassom",
+    ila_cm: "ILA", maior_bolsao_cm: "maior bolsão", placenta_localizacao: "localização da placenta",
+    placenta_grau: "grau de maturação da placenta", translucencia_nucal: "translucência nucal",
+    translucencia_nucal_mm: "TN (mm)", osso_nasal: "osso nasal", ducto_venoso: "ducto venoso"
   };
-  function nomeLegivel(k) { return NOMES_LEGIVEIS[k] || k; }
+  function nomeLegivel(k) {
+    if (NOMES_LEGIVEIS[k]) { return NOMES_LEGIVEIS[k]; }
+    // Total e alteradas da glicemia, montados em laco (GLICEMIA).
+    var m = /^gl_(jeju|pcaf|palm|pjan)_(t|a)$/.exec(k);
+    if (m) {
+      var g = GLICEMIA.filter(function (x) { return x.id === m[1]; })[0];
+      return g.nome.toLowerCase() + (m[2] === "t" ? " — total de medidas" : " — alteradas");
+    }
+    return k;
+  }
 
   function montarRegistro(protocolo) {
     var linha = {}, problemas = [], semColuna = [], semValor = [];
@@ -3735,7 +4215,7 @@ input.data-exame.herdada { color: var(--texto-fraco); border-style: dashed; }
       if (!c) { semColuna.push(k); return; }
       if (AGUARDA_MIGRACAO[c[0][0]]) { semColuna.push(k); return; }
       var r = converterValor(c[0][1], v);
-      if (r.erro) { problemas.push(k + ": " + r.erro); return; }
+      if (r.erro) { problemas.push(nomeLegivel(k) + ": " + r.erro); return; }
       if (AGUARDA_VALOR[c[0][1] + ":" + r.v]) {
         semValor.push(nomeLegivel(k) + " (\u201c" + String(r.v).replace(/_/g, " ").replace("nao", "não") + "\u201d)");
         return;
@@ -3751,7 +4231,26 @@ input.data-exame.herdada { color: var(--texto-fraco); border-style: dashed; }
 
     /* Derivados: existem como coluna e nao como campo de tela. Cada um so
        entra se puder ser calculado — ausencia nunca vira zero (D-06). */
-    var z = insumosPiers(), dpp = calcDPP(), igInf = get("ig_informada");
+    /* Par segurado junto (revisao cega de seguranca, D-46): enquanto a coluna
+       dum_incerta espera a migracao, a DUM marcada como incerta NAO vai
+       sozinha -- no banco ela seria uma DUM confiavel, e a chave publica nao
+       corrige depois (D-30). Vai na exportacao, e o popup diz. */
+    if (get("dum_incerta") && AGUARDA_MIGRACAO.dum_incerta && linha.dum) {
+      delete linha.dum;
+      semColuna.push("DUM (segurada junto com “DUM incerta”)");
+    }
+    /* O mesmo par na glicemia (segunda revisao cega): desde a D-45 as
+       alteradas pos-prandiais sao contadas contra a meta de 1 h ou 2 h; com
+       a escolha marcada e a coluna dela esperando a 016, elas nao vao
+       sozinhas. O jejum nao depende dela. */
+    if (get("gl_pp") && AGUARDA_MIGRACAO.glic_pos_prandial) {
+      [["glic_pos_cafe_alteradas", "pós café"], ["glic_pos_almoco_alteradas", "pós almoço"],
+       ["glic_pos_jantar_alteradas", "pós jantar"]].forEach(function (x) {
+        if (x[0] in linha) { delete linha[x[0]]; semColuna.push(x[1] + " — alteradas (segurada junto com 1 h/2 h)"); }
+      });
+    }
+    // A DPP e a IG gravadas sao as da datacao ADOTADA (D-46).
+    var z = insumosPiers(), dpp = igAdotada().dpp;
     linha.protocolo = protocolo;
     linha.gestacao_id = gestacaoAtual();
     /* A data da consulta agora e campo digitado (pendencia 16), e o laco acima
@@ -3764,7 +4263,9 @@ input.data-exame.herdada { color: var(--texto-fraco); border-style: dashed; }
     if (z.igSem !== null) {
       linha.ig_semanas = Math.floor(z.igSem);
       linha.ig_dias = Math.round((z.igSem - Math.floor(z.igSem)) * 7);
-      linha.ig_origem = igInf ? "informada" : "dum";
+      // "informada" e o valor que o dominio ja tinha para IG corrigida por
+      // ultrassom; desde a D-46 ela sai do quadro do ultrassom de datacao.
+      linha.ig_origem = z.igOrigem === "usg" ? "informada" : "dum";
     }
     var pe = parseFloat(String(get("peso") || "").replace(",", "."));
     var es = parseFloat(String(get("estatura") || "").replace(",", "."));
@@ -3787,20 +4288,51 @@ input.data-exame.herdada { color: var(--texto-fraco); border-style: dashed; }
 
      Exame SEM NENHUM campo preenchido nao vira linha: "Registrar exame"
      clicado por engano nao pode deixar um exame em branco no prontuario. */
+  /* O exame no popup e nomeado pela data e pelo tipo, nao pela posicao
+     (revisao cega de codigo): "exame 2" contava o atalho vazio, que nao vai
+     ao banco nem ao texto. */
+  function nomeExame(e) {
+    return (e.data_exame ? "exame de " + fmtData(e.data_exame) : "exame sem data") +
+      (e.modalidade ? " (" + rotuloDe(MODALIDADES, e.modalidade) +
+        (e.tipo && ehObstetrico(e) ? ", " + rotuloDe(FINALIDADES_USG, e.tipo).toLowerCase() : "") + ")" : "");
+  }
   function montarExames(protocolo) {
-    var linhas = [], problemas = [];
+    var linhas = [], problemas = [], semColuna = [];
     exames.forEach(function (e, i) {
       var linha = {}, tem = false;
+      // Aberto por atalho e nao preenchido: nao e exame (D-45).
+      if (exameVazio(e)) { return; }
+      var preset = presetDoExame.get(e) || {}, travados = 0;
       Object.keys(e).forEach(function (k) {
         var v = e[k];
         if (v === "" || v === null || v === undefined) { return; }
+        /* MEJC com outro servico digitado: enquanto local_realizacao espera a
+           migracao, o servico sozinho diria o contrario da resposta final
+           (revisao cega de seguranca). Fica de fora, e o popup diz. */
+        if (k === "servico" && e.local_realizacao === "mejc" && AGUARDA_MIGRACAO_IMAGEM.local_realizacao) {
+          semColuna.push(nomeExame(e) + ": serviço digitado (segurado junto com o local)");
+          return;
+        }
         var c = CONTRATO_IMAGEM[k];
-        if (!c) { problemas.push("exame " + (i + 1) + ": " + k + " não tem coluna"); return; }
+        if (!c) { problemas.push(nomeExame(e) + ": " + nomeLegivel(k) + " não tem coluna"); return; }
+        if (AGUARDA_MIGRACAO_IMAGEM[c[0][0]]) { travados++; semColuna.push(nomeExame(e) + ": " + nomeLegivel(k)); return; }
         var r = converterValor(c[0][1], v);
-        if (r.erro) { problemas.push("exame " + (i + 1) + " · " + k + ": " + r.erro); return; }
+        if (r.erro) { problemas.push(nomeExame(e) + ": " + nomeLegivel(k) + ": " + r.erro); return; }
         c.forEach(function (par) { linha[par[0]] = r.v; });
-        tem = true;
+        /* O que o atalho marcou sozinho nao faz o exame existir: sem nenhum
+           outro campo gravavel, seria um morfologico sem dado no banco. */
+        if (preset[k] !== v) { tem = true; }
       });
+      /* So identidade (exame, finalidade) e o resto travado: pelo atalho ou
+         a mao, nao vira linha -- seria um exame sem dado no banco -- e o
+         popup diz que o exame INTEIRO ficou de fora (segunda revisao cega). */
+      var soIdentidade = Object.keys(linha).every(function (k) {
+        return ["modalidade", "tipo", "modalidade_outro"].indexOf(k) >= 0;
+      });
+      if (travados && soIdentidade) {
+        semColuna.push(nomeExame(e) + ": o exame inteiro — só tinha campos que esperam a migração 016");
+        return;
+      }
       if (!tem) { return; }
       /* Um protocolo POR EXAME, gerado no navegador: a gravacao e cega (D-30)
          e o recibo tem que ser um id que ele ja conhecia. Fixo por exame. */
@@ -3816,7 +4348,7 @@ input.data-exame.herdada { color: var(--texto-fraco); border-style: dashed; }
       if (get("prontuario")) { linha.prontuario = get("prontuario"); }
       linhas.push(linha);
     });
-    return { linhas: linhas, problemas: problemas };
+    return { linhas: linhas, problemas: problemas, semColuna: semColuna };
   }
 
   /* O PostgREST exige que TODOS os objetos de um INSERT em lote tenham
@@ -4053,7 +4585,7 @@ input.data-exame.herdada { color: var(--texto-fraco); border-style: dashed; }
        rede para o proximo que a tela ganhar antes do contrato -- quem atendeu
        precisa saber antes de fechar. */
     if (e.semColuna && e.semColuna.length) {
-      topicos.push("<b>Não foi gravado</b> (a coluna ainda não existe no banco): " +
+      topicos.push("<b>Não foi gravado</b> (a coluna ainda não existe no banco, ou depende de uma que ainda não existe): " +
         esc(e.semColuna.map(nomeLegivel).join(", ")) + ". Está no texto da exportação.");
     }
     if (e.semValor && e.semValor.length) {
@@ -4062,7 +4594,7 @@ input.data-exame.herdada { color: var(--texto-fraco); border-style: dashed; }
     }
     if (e.datasPosteriores) { topicos.push(e.datasPosteriores); }
     if (e.problemas && e.problemas.length) {
-      topicos.push("<b>Não foi gravado</b> (o contrato não tem valor para a resposta): " +
+      topicos.push("<b>Não foi gravado</b> (o valor não cabe na coluna): " +
         esc(e.problemas.join(" · ")) + ". Está no texto da exportação.");
     }
     document.getElementById("salvo-titulo").textContent = titulo;
@@ -4160,15 +4692,15 @@ input.data-exame.herdada { color: var(--texto-fraco); border-style: dashed; }
       protocoloAtual = protocoloAtual || uuid();
       var m = montarRegistro(protocoloAtual);
       // Exames que podem estar no banco vao como foram; os outros, remontados.
-      var ex = examesFixos() && enviado ? { linhas: enviado.exames, problemas: enviado.probEx }
+      var ex = examesFixos() && enviado ? { linhas: enviado.exames, problemas: enviado.probEx, semColuna: enviado.semColEx }
         : montarExames(protocoloAtual);
       enviado = {
-        linha: m.linha, exames: ex.linhas, probEx: ex.problemas,
+        linha: m.linha, exames: ex.linhas, probEx: ex.problemas, semColEx: ex.semColuna || [],
         base: {
           protocolo: protocoloAtual, gestacao: m.linha.gestacao_id, quem: quemAgora(),
           campos: Object.keys(m.linha).length, exames: ex.linhas.length,
           temProntuario: !!get("prontuario"),
-          semColuna: m.semColuna, semValor: m.semValor, problemas: m.problemas.concat(ex.problemas),
+          semColuna: m.semColuna.concat(ex.semColuna || []), semValor: m.semValor, problemas: m.problemas.concat(ex.problemas),
           // O aviso da secao some de vista ao rolar; quem finaliza o ve de novo aqui.
           datasPosteriores: datasPosteriores()
         }
@@ -4307,7 +4839,12 @@ input.data-exame.herdada { color: var(--texto-fraco); border-style: dashed; }
       render(); return;
     }
     if (t.dataset.exNovo) {
-      exames.push({});
+      var novoEx = {};
+      if (FINALIDADES_ATALHO.indexOf(t.dataset.exNovo) >= 0) {
+        novoEx = { modalidade: "ultrassom_obstetrico", tipo: t.dataset.exNovo };
+        presetDoExame.set(novoEx, { modalidade: novoEx.modalidade, tipo: novoEx.tipo });
+      }
+      exames.push(novoEx);
       exameEdit = exames.length - 1;
       render();
       var fimImg = document.getElementById("sec-imagem").getBoundingClientRect().bottom;
@@ -4321,7 +4858,8 @@ input.data-exame.herdada { color: var(--texto-fraco); border-style: dashed; }
     }
     if (t.dataset.exRemover) {
       var iRm = parseInt(t.dataset.exRemover, 10), ex = exames[iRm];
-      var quantos = Object.keys(ex).length;
+      // O atalho vazio conta como vazio (exameVazio), como o "Registrar".
+      var quantos = exameVazio(ex) ? 0 : Object.keys(ex).length;
       /* Exame vazio sai sem perguntar -- e o que sobra de um "Registrar"
          clicado por engano, e confirmar o obvio ensina a ignorar o aviso.
          Com qualquer campo preenchido, pergunta: aqui nao ha desfazer. */
@@ -4337,6 +4875,12 @@ input.data-exame.herdada { color: var(--texto-fraco); border-style: dashed; }
       CAMPOS_OBSTETRICOS.forEach(function (c) { exSet(c, null); });
       render(); return;
     }
+    // Descarte explicito de um campo do exame, ou dos marcadores (D-16, D-46).
+    if (t.dataset.exDescartar) { exSet(t.dataset.exDescartar, null); render(); return; }
+    if (t.dataset.exDescartarMorf1) {
+      CAMPOS_MORF1.forEach(function (c) { exSet(c, null); });
+      render(); return;
+    }
 
     if (t.dataset.hab) { set("hab_" + t.dataset.hab, get("hab_" + t.dataset.hab) === t.dataset.v ? null : t.dataset.v); render(); return; }
     if (t.dataset.soro) { set("soro_" + t.dataset.soro, get("soro_" + t.dataset.soro) === t.dataset.v ? null : t.dataset.v); render(); return; }
@@ -4346,6 +4890,8 @@ input.data-exame.herdada { color: var(--texto-fraco); border-style: dashed; }
 
     // atalho por grupo do exame físico
     if (t.dataset.descartar) { set(t.dataset.descartar, null); render(); return; }
+    // DUM incerta (D-46): marca e desmarca; a data fica, fora do calculo.
+    if (t.dataset.dumIncerta) { set("dum_incerta", get("dum_incerta") ? null : "sim"); render(); return; }
     if (t.dataset.descartarExames) {
       CHAVES_EXAMES_SOLIC.forEach(function (k) { set(k, null); });
       render(); return;
@@ -4418,14 +4964,28 @@ input.data-exame.herdada { color: var(--texto-fraco); border-style: dashed; }
      que o campo de data possa dar retorno imediato sem ser recriado embaixo do
      dedo de quem digita. `emEdicao` e o campo de data que disparou o evento:
      nunca e reescrito daqui (ver o "change" abaixo). */
+  /* Troca o HTML so se ele mudou (revisao cega de codigo). O blur de um campo
+     de data chama atualizarDerivados(); trocar o no debaixo do ponteiro no
+     mousedown faz o click nao chegar -- a classe de defeito que o comentario
+     do blur ja registrava. Sem mudanca, nada e trocado e o clique passa. */
+  function trocaHtml(el, html) {
+    if (el.__html === html) { return false; }
+    el.innerHTML = html;
+    el.__html = html;
+    return true;
+  }
   function atualizarDerivados(emEdicao) {
-    var ig = calcIG(), dpp = calcDPP(), igInf = get("ig_informada");
     var topo = document.getElementById("topo-ig");
-    if (topo) { topo.textContent = igInf || (ig ? ig.sem + "s " + ig.dias + "d" : "—"); }
-    var alvoDpp = painel.querySelector('[data-derivado="dpp"]');
-    if (alvoDpp) { alvoDpp.value = dpp ? fmtData(dpp) : ""; }
-    var alvoIg = document.getElementById("ig-campo");
-    if (alvoIg && !igInf) { alvoIg.value = ig ? ig.sem + "s " + ig.dias + "d" : ""; }
+    if (topo) { topo.textContent = textoTopoIG(); }
+    // Datacao (D-46): DPP e IG pela DUM e pelo ultrassom, e o quadro da escolha.
+    ["dpp", "ig-dum", "dpp-usg", "ig-usg"].forEach(function (alvo) {
+      var el = painel.querySelector('input[data-derivado="' + alvo + '"]');
+      if (el) { el.value = valorDerivado(alvo); el.placeholder = vazioDerivado(alvo); }
+    });
+    var ret = painel.querySelector('[data-derivado="retorno"]');
+    if (ret) { trocaHtml(ret, htmlRetorno()); }
+    var quadro = painel.querySelector('[data-derivado="datacao"]');
+    if (quadro && trocaHtml(quadro, htmlDatacao())) { ajustarRotulos(quadro); }
     /* A idade segue a mesma regra do DPP: derivada de um campo de data, entao
        atualiza aqui e nunca no "input", que roubaria o cursor do seletor. */
     var idNasc = idadeDe(get("dnasc"));
@@ -4444,9 +5004,11 @@ input.data-exame.herdada { color: var(--texto-fraco); border-style: dashed; }
     }
     // O aviso de data posterior a consulta acompanha a data, sem redesenho.
     var avLab = painel.querySelector('[data-aviso="data-lab"]');
-    if (avLab) { avLab.innerHTML = avisoDataPosterior(false); }
+    if (avLab) { trocaHtml(avLab, avisoDataPosterior(false)); }
     var avSoro = painel.querySelector('[data-aviso="data-soro"]');
-    if (avSoro) { avSoro.innerHTML = avisoDataPosterior(true); }
+    if (avSoro) { trocaHtml(avSoro, avisoDataPosterior(true)); }
+    // A IG e a data dos exames alimentam o fullPIERS: o cartao acompanha.
+    atualizarCalculadoras();
   }
 
   /* Atualiza SO as calculadoras (o bloco, o rodape e o topo), sem trocar o
@@ -4456,12 +5018,12 @@ input.data-exame.herdada { color: var(--texto-fraco); border-style: dashed; }
      campo de digitar, entao troca-lo nao rouba foco de ninguem. */
   function atualizarCalculadoras() {
     var sec = document.getElementById("sec-calc");
-    if (sec) { sec.innerHTML = telas.calc(); ajustarRotulos(sec); }
+    if (sec && trocaHtml(sec, telas.calc())) { ajustarRotulos(sec); }
     var av = painel.querySelector('[data-aviso="plaq"]');
-    if (av) { av.innerHTML = avisoPlaquetas(); }
+    if (av) { trocaHtml(av, avisoPlaquetas()); }
     desenhaPiers();
-    var ig = calcIG(), topo = document.getElementById("topo-ig");
-    if (topo) { topo.textContent = get("ig_informada") || (ig ? ig.sem + "s " + ig.dias + "d" : "—"); }
+    var topo = document.getElementById("topo-ig");
+    if (topo) { topo.textContent = textoTopoIG(); }
   }
 
   /* Data de coleta herdada (D-43): o campo mostra a data da secao como VALOR,
@@ -4546,7 +5108,8 @@ input.data-exame.herdada { color: var(--texto-fraco); border-style: dashed; }
        e atualizada ao concluir o exame, que e quando ela passa a ser lida. */
     if (el.dataset.ex) {
       exSet(el.dataset.ex, el.value);
-      if (el.dataset.ex === "modalidade") { render(); }
+      // A finalidade abre e fecha os marcadores de 1o trimestre (D-46).
+      if (el.dataset.ex === "modalidade" || el.dataset.ex === "tipo") { render(); }
       return;
     }
     if (el.dataset.k) {
@@ -4559,12 +5122,18 @@ input.data-exame.herdada { color: var(--texto-fraco); border-style: dashed; }
       // e e so entao que DPP e IG tem o que derivar.
       if (REDESENHA.indexOf(el.dataset.k) >= 0) { render(); }
       else if (CALCULA.indexOf(el.dataset.k) >= 0) { atualizarCalculadoras(); }
+      // IG do ultrassom de datacao (D-46): derivados no lugar, sem redesenho.
+      else if (el.dataset.k === "usg_ig_sem" || el.dataset.k === "usg_ig_dias") { atualizarDerivados(el); }
       return;
     }
     if (el.dataset.gl) { set("gl_" + el.dataset.gl, el.value); render(); return; }
     if (el.dataset.vacdata) { set("vacd_" + el.dataset.vacdata, el.value); return; }
-    if (el.hasAttribute("data-ret-livre")) { set("retorno", el.value); return; }
-    if (el.id === "ig-campo") { set("ig_informada", el.value); atualizarCalculadoras(); return; }
+    if (el.hasAttribute("data-ret-livre")) {
+      set("retorno", el.value);
+      var retEl = painel.querySelector('[data-derivado="retorno"]');
+      if (retEl) { trocaHtml(retEl, htmlRetorno()); }
+      return;
+    }
   });
 
   /* Fechar o formulario NAO apaga nada: ele so some de vista, e "Abrir" o
